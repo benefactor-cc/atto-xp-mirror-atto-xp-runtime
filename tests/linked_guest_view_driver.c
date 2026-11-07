@@ -68,7 +68,7 @@ static axp_app *make(native_recorder *r) {
   return app;
 }
 int main(void) {
-  native_recorder ui,other;
+  native_recorder ui;
   axp_app *app=make(&ui);
 #if defined(AXP_TEST_OVERSIZED_VIEW)
   /* A valid UTF-8 view larger than this native adapter's local buffer must
@@ -82,6 +82,7 @@ int main(void) {
   puts("ATTOXP_OVERSIZED_NATIVE_VIEW_BUFFER_DENIED=PASS");
   return 0;
 #else
+  native_recorder other;
   assert(axp_app_start(app)==AXP_UI_OK);
   assert(!strcmp(ui.counter,"n=0") && !strcmp(ui.button,"press"));
   assert(ui.committed==1 && ui.created==3 && ui.quarantines==0);
