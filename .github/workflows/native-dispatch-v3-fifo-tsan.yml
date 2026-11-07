@@ -1,0 +1,68 @@
+name: AttoXP v3 FIFO shutdown ThreadSanitizer
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  fifo-tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record head tree run attempt and vendor hashes
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          printf 'HEAD=%s\nTREE=%s\nRUN=%s\nATTEMPT=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          (cd vendor/attoxp && sha256sum -c SHA256SUMS)
+          clang --version
+      - name: Run production native C FIFO and scheduler-close races under TSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=thread -fno-omit-frame-pointer -pthread \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_fifo_test.c -o .build/attoxp_v3_fifo_tsan
+          TSAN_OPTIONS='halt_on_error=1:exitcode=88' \
+            .build/attoxp_v3_fifo_tsan | tee .build/attoxp-v3-fifo-tsan.log
+          grep -Fx 'ATTOXP_V3_POST_CLOSE_SCHEDULER_ACCEPT_REJECT_RACES=48_PASS' \
+            .build/attoxp-v3-fifo-tsan.log
+          grep -Fx 'ATTOXP_V3_FIFO_HOST_NATIVE_ONLY' .build/attoxp-v3-fifo-tsan.log
+          echo 'ATTOXP_V3_FIFO_TSAN_HOST_NATIVE=PASS'
+      - name: TSan cross-scene progress while OS entropy is blocked
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=thread -fno-omit-frame-pointer -pthread \
+            -Wl,--wrap=getentropy \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_entropy_race_test.c -o .build/attoxp_v3_entropy_tsan
+          TSAN_OPTIONS='halt_on_error=1:exitcode=88' \
+            .build/attoxp_v3_entropy_tsan | tee .build/attoxp-v3-entropy-tsan.log
+          grep -Fx 'ATTOXP_V3_ENTROPY_OUTSIDE_GLOBAL_AND_SCENE_MUTEX=PASS' \
+            .build/attoxp-v3-entropy-tsan.log
+      - name: Verify no tracked-source changes
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          echo 'EVIDENCE_CLASS=PRODUCTION_NATIVE_C_THREAD_SANITIZER_ONLY'

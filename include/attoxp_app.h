@@ -75,7 +75,12 @@ typedef struct axp_adapter_v3 {
  * SUCCESS consumes the token; all subsequent uses return AXP_UI_STALE,
  * including after the native app allocation has been reclaimed. No v3
  * operation dereferences a pointer supplied by a scheduler callback.
- * WRONG_THREAD/REENTRANT from settle leave the token pending for retry. */
+ * WRONG_THREAD/REENTRANT and AXP_UI_QUEUED from settle leave the token
+ * pending for retry. QUEUED means an earlier press on this scene has not
+ * settled/cancelled. V3 guest effects execute in admission FIFO order,
+ * regardless of native callback delivery order. Native adapters must
+ * retry deferred values asynchronously after predecessors advance; do
+ * not spin/reenter the event loop synchronously. */
 axp_ui_result axp_dispatch_value_settle(axp_dispatch_value_v3 token);
 axp_ui_result axp_dispatch_value_cancel(axp_dispatch_value_v3 token);
 

@@ -1,0 +1,124 @@
+name: AttoXP v3 FIFO and shutdown adversarial proof
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  fifo-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Bind immutable source head tree and vendored ABI
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          printf 'SOURCE_HEAD=%s\nSOURCE_TREE=%s\nRUN=%s\nATTEMPT=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          (cd vendor/attoxp && sha256sum -c SHA256SUMS)
+          clang --version
+      - name: Exercise existing v3 native replay and 512 FIFO action schedules with ASan/UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o .build/attoxp_v3_fifo_base
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            .build/attoxp_v3_fifo_base | tee .build/attoxp-v3-fifo-base.log
+          grep -Fx 'ATTOXP_V3_FIFO_DISTINCT_ACTION_SELECTION_512_PASS' \
+            .build/attoxp-v3-fifo-base.log
+          grep -Fx 'ATTOXP_V3_SAME_VALUE_COMPETING_TERMINAL_OPERATIONS=80_PASS' \
+            .build/attoxp-v3-fifo-base.log
+          grep -Fx 'ATTOXP_V3_SCALAR_GUEST=HOST_C_ONLY' \
+            .build/attoxp-v3-fifo-base.log
+      - name: Execute FIFO deferred-value and 48 real producer shutdown races with ASan/UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_fifo_test.c -o .build/attoxp_v3_fifo_races
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            .build/attoxp_v3_fifo_races | tee .build/attoxp-v3-fifo-races.log
+          grep -Fx 'ATTOXP_V3_FIFO_DEFER_AND_CANCEL_WAKES_SUCCESSOR=PASS' \
+            .build/attoxp-v3-fifo-races.log
+          grep -Fx 'ATTOXP_V3_FIFO_ISOLATES_SCENES_AND_FOREIGN_BUTTONS=PASS' \
+            .build/attoxp-v3-fifo-races.log
+          grep -Fx 'ATTOXP_V3_FIFO_DEFERRED_VALUE_CLOSE_DESTROY=PASS' \
+            .build/attoxp-v3-fifo-races.log
+          grep -Fx 'ATTOXP_V3_POST_CLOSE_SCHEDULER_ACCEPT_REJECT_RACES=48_PASS' \
+            .build/attoxp-v3-fifo-races.log
+          grep -Fx 'ATTOXP_V3_FIFO_HOST_NATIVE_ONLY' \
+            .build/attoxp-v3-fifo-races.log
+      - name: Execute global and per-scene generation overflow guards under ASan/UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The fixture includes the real native/attoxp_app.c into its TU to
+          # inspect internal counters. Do NOT separately link app.c here.
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_generation_test.c -o .build/attoxp_v3_gen
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            .build/attoxp_v3_gen | tee .build/attoxp-v3-generation.log
+          grep -Fx 'ATTOXP_V3_GLOBAL_GENERATION_EXHAUSTION_DENIED=PASS' \
+            .build/attoxp-v3-generation.log
+          grep -Fx 'ATTOXP_V3_SCENE_SEQUENCE_EXHAUSTION_DENIED=PASS' \
+            .build/attoxp-v3-generation.log
+      - name: Assert external OS entropy never executes under a registry lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+            -Wl,--wrap=getentropy \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_entropy_race_test.c -o .build/attoxp_v3_entropy_race
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            .build/attoxp_v3_entropy_race | tee .build/attoxp-v3-entropy.log
+          grep -Fx 'ATTOXP_V3_ENTROPY_OUTSIDE_GLOBAL_AND_SCENE_MUTEX=PASS' \
+            .build/attoxp-v3-entropy.log
+      - name: Prove seven production-source mutations killed by running native assertions
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/verify_v3_fifo_mutations.sh | tee .build/attoxp-v3-fifo-mutations.log
+          grep -Fx 'ATTOXP_V3_FIFO_SEVEN_REAL_SOURCE_MUTATIONS=PASS' \
+            .build/attoxp-v3-fifo-mutations.log
+      - name: Reject modified tracked source and record evidence ceiling
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          echo 'ATTOXP_V3_FIFO_GUEST_CLASS=HOST_NATIVE_C_ONLY'
+          echo 'OFFICIAL_COMPILER_GENERATED_ATTO=NOT_EXECUTED'

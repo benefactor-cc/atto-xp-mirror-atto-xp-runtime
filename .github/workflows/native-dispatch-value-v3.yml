@@ -45,7 +45,7 @@ jobs:
           grep -Fx 'ATTOXP_V3_SAME_VALUE_COMPETING_TERMINAL_OPERATIONS=80_PASS' .build/value-v3-receipt.log
           grep -Fx 'ATTOXP_V3_GLOBAL_QUOTA_AND_NO_ABA=PASS' .build/value-v3-receipt.log
           grep -Fx 'ATTOXP_V3_GENERATION_REUSE_CHURN=600_PASS' .build/value-v3-receipt.log
-          grep -Fx 'ATTOXP_V3_DISTINCT_ACTION_SELECTION_128_PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_FIFO_DISTINCT_ACTION_SELECTION_512_PASS' .build/value-v3-receipt.log
           grep -Fx 'ATTOXP_V3_REJECTED_SCHEDULER_AUTO_CANCEL=PASS' .build/value-v3-receipt.log
           grep -Fx 'ATTOXP_V3_POST_DESTROY_SETTLE_CLOSED_ONCE=PASS' .build/value-v3-receipt.log
           grep -Fx 'ATTOXP_V3_QUARANTINE_SKIPS_RETIRED_ADAPTER=PASS' .build/value-v3-receipt.log

@@ -347,7 +347,7 @@ static axp_ui_result v3_mixed_create(void *ctx,uint32_t id,uint32_t kind,
   return cnode(ctx,id,kind,parent,text,token);
 }
 static void test_v3_mixed_action_identity(void) {
-  for(unsigned scenario=0;scenario<128;scenario++) {
+  for(unsigned scenario=0;scenario<512;scenario++) {
     value_host host;init_value(&host);
     axp_adapter_v3 adapter=value_adapter(&host);
     adapter.base.base.create_node=v3_mixed_create;
@@ -378,21 +378,43 @@ static void test_v3_mixed_action_identity(void) {
       const unsigned j=seed%(i+1);
       const unsigned tmp=order[i];order[i]=order[j];order[j]=tmp;
     }
-    int64_t expected=0;uint64_t revision=1;
+    /* Every later callback delivered before the head must be deferred,
+     * rather than silently executing an action ahead of its admission. */
+    for(unsigned id=3;id>0;id--) {
+      assert(axp_dispatch_value_settle(host.values[id])==AXP_UI_QUEUED);
+      assert(axp_app_state(app)==0 && axp_app_revision(app)==1);
+      assert(axp_app_pending_events(app)==4 &&
+             axp_app_pending_dispatches(app)==4);
+    }
+    /* Native cancellation need not follow FIFO; remove every cancelled
+     * value in shuffled order, without committing any guest updates. */
+    unsigned terminal=0;
     for(unsigned i=0;i<4;i++) {
       const unsigned id=order[i];
+      if ((scenario & (1u<<id))==0) {
+        assert(axp_dispatch_value_cancel(host.values[id])==AXP_UI_OK);
+        terminal++;
+        assert(axp_app_pending_events(app)==4-terminal);
+        assert(axp_app_pending_dispatches(app)==4-terminal);
+      }
+    }
+    int64_t expected=0; uint64_t revision=1;
+    /* Surviving actions MUST be committed in original press order. */
+    for(unsigned id=0;id<4;id++) {
       if ((scenario & (1u<<id))!=0) {
         assert(axp_dispatch_value_settle(host.values[id])==AXP_UI_OK);
-        expected=expected*5+actions[id];++revision;
+        expected=expected*5+actions[id]; ++revision; ++terminal;
+        assert(axp_app_pending_events(app)==4-terminal);
+        assert(axp_app_pending_dispatches(app)==4-terminal);
+        assert(axp_app_state(app)==expected);
+        assert(axp_app_revision(app)==revision);
+        assert(host.native.recorder.commits==(int)revision);
       } else {
-        assert(axp_dispatch_value_cancel(host.values[id])==AXP_UI_OK);
+        assert(axp_dispatch_value_settle(host.values[id])==AXP_UI_STALE);
       }
-      assert(axp_app_pending_events(app)==3-i);
-      assert(axp_app_pending_dispatches(app)==3-i);
-      assert(axp_app_state(app)==expected);
-      assert(axp_app_revision(app)==revision);
-      assert(host.native.recorder.commits==(int)revision);
     }
+    assert(terminal==4 && axp_app_pending_events(app)==0);
+    assert(axp_app_pending_dispatches(app)==0);
     char expected_text[64];
     const int n=snprintf(expected_text,sizeof expected_text,"n=%lld",
                          (long long)expected);
@@ -402,7 +424,7 @@ static void test_v3_mixed_action_identity(void) {
     axp_app_destroy(app);
     drop_host(&host.native);
   }
-  puts("ATTOXP_V3_DISTINCT_ACTION_SELECTION_128_PASS");
+  puts("ATTOXP_V3_FIFO_DISTINCT_ACTION_SELECTION_512_PASS");
 }
 static void test_quarantine_skips_retired_context(void) {
   value_host h;init_value(&h);
@@ -425,7 +447,10 @@ static void test_quarantine_skips_retired_context(void) {
   drop_host(&h.native);
   puts("ATTOXP_V3_QUARANTINE_SKIPS_RETIRED_ADAPTER=PASS");
 }
-int main(void) {
+#ifndef ATTOXP_V3_TEST_MAIN_SYMBOL
+#define ATTOXP_V3_TEST_MAIN_SYMBOL main
+#endif
+int ATTOXP_V3_TEST_MAIN_SYMBOL(void) {
   test_quarantine_skips_retired_context();
   test_v3_mixed_action_identity();
   test_scheduler_rejection_releases_ticket();

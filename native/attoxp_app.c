@@ -469,6 +469,29 @@ static axp_value_entry *value_find(axp_dispatch_value_v3 token) {
  * operation releases value_registry_mu before touching app.queue_mu.
  * Never call a guest or adapter while either mutex is held. */
 static axp_ui_result app_press_value(axp_app *a, axp_ui_handle_v1 token) {
+  /* Reject obvious invalid admissions before requesting OS entropy. These
+   * checks are only advisory: close, quarantine, revocation and queue quotas
+   * MUST be revalidated after random draws under the final registry/scene
+   * locks. A producer's raw app pointer remains caller-owned until joined. */
+  axp_mutex_lock(&a->queue_mu);
+  axp_ui_result preliminary = AXP_UI_QUEUED;
+  if (a->closed || a->destroy_requested) preliminary = AXP_UI_CLOSED_SCENE;
+  else if (a->quarantined) preliminary = AXP_UI_QUARANTINED;
+  else if (find_press_token(a, from_ui(token)) == 0) preliminary = AXP_UI_STALE;
+  else if (a->queue_count == QUEUE_CAPACITY ||
+           a->dispatch_claims == MAX_DISPATCH_CLAIMS ||
+           a->next_dispatch_sequence == UINT64_MAX)
+    preliminary = AXP_UI_QUOTA;
+  axp_mutex_unlock(&a->queue_mu);
+  if (preliminary != AXP_UI_QUEUED) return preliminary;
+
+  /* Never run getentropy/BCryptGenRandom while holding global registry or
+   * scene locks. A blocking entropy provider may delay this producer, but
+   * must not stall admission or settlement for independent scenes. */
+  axp_dispatch_value_v3 value = {0};
+  if (!random_u64(&value.nonce_hi) || !random_u64(&value.nonce_lo))
+    return AXP_UI_QUOTA;
+
   axp_mutex_lock(&value_registry_mu);
   axp_value_entry *entry = NULL;
   for (uint32_t i = 0; i < VALUE_REGISTRY_SLOTS; ++i) {
@@ -483,11 +506,8 @@ static axp_ui_result app_press_value(axp_app *a, axp_ui_handle_v1 token) {
            a->dispatch_claims == MAX_DISPATCH_CLAIMS ||
            a->next_dispatch_sequence == UINT64_MAX ||
            value_next_generation == UINT64_MAX) result = AXP_UI_QUOTA;
-  axp_dispatch_value_v3 value = {0};
-  if (result == AXP_UI_QUEUED) {
-    if (!random_u64(&value.nonce_hi) || !random_u64(&value.nonce_lo))
-      result = AXP_UI_QUOTA;
-  }
+  /* Final admission recheck handles concurrent close/cancel/quota
+   * changes while OS entropy was fetched without locks. */
   if (result == AXP_UI_QUEUED) {
     value.generation = ++value_next_generation;
     const uint64_t sequence = ++a->next_dispatch_sequence;
@@ -725,6 +745,20 @@ axp_ui_result axp_dispatch_value_settle(axp_dispatch_value_v3 token) {
   axp_mutex_lock(&a->queue_mu);
   const int closed = a->closed || a->destroy_requested;
   const int quarantined = a->quarantined;
+  /* V3 effect order follows press admission, NOT delivery order of native
+   * scheduler callbacks. A later value cannot consume an earlier event.
+   * QUEUED is nonterminal here: adapter must retry it asynchronously after
+   * preceding values settle/cancel. Do not block a UI thread or hold locks
+   * waiting for an earlier callback. V1/V2 semantics remain unchanged. */
+  const int fifo_deferred = !closed && !quarantined &&
+      a->queue_count != 0 &&
+      a->queue_dispatch_sequences[a->queue_head] != sequence;
+  if (fifo_deferred) {
+    axp_mutex_unlock(&a->queue_mu);
+    a->draining = 0;
+    value_restore(token); /* claim stays live: no event/pin consumed */
+    return AXP_UI_QUEUED;
+  }
   axp_handle pressed = {0};
   const int found = !closed && !quarantined &&
       queue_take_dispatch(a, sequence, &pressed);

@@ -53,8 +53,12 @@ specific ephemeral UI schedule claim.
   freed. A competing attempt while a token is CLAIMED also returns STALE.
 - After a wrong-thread/reentrant settle there is no terminal outcome; a
   racing cancel that loses to the temporary claim may retry.
-- No guarantees of original press-admission FIFO: this implementation
-  executes actions in UI token-settlement order.
+- V3 guarantees **per-scene press-admission FIFO for surviving actions**:
+  out-of-order UI settlement returns AXP_UI_QUEUED without consuming the
+  token or its native claim. The adapter must retry deferred values
+  asynchronously after earlier values settle/cancel. This enforces safety
+  ordering; platform-specific wakeup/retry is required for liveness. V1/V2
+  keep their existing callback settlement ordering.
 - The CSPRNG and global registry are process-local, not durable across
   process restarts. Process restart clears all native outstanding claims.
 
@@ -91,7 +95,7 @@ same scene successfully.
 
 ## Distinct actions and negative source mutations
 
-The same native C v3 test also runs **128 mixed-action cancellation and
+The same native C v3 test also runs **512 mixed-action cancellation and
 settlement scenarios** using two different button capabilities and the
 noncommutative reducer `state*5+action`. It checks each actual selected
 value and rendered view, not only the number of updates. This prevents a
