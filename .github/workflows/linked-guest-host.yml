@@ -74,6 +74,29 @@ jobs:
           grep -F 'FAIL: test_incorrect_parameter_arity' "$work/mutant.log"
           echo 'ATTOXP_REAL_LLVM_ABI_ARITY_SOURCE_MUTATION_KILLED=PASS'
           echo 'COMPILER_GENERATED_ATTO_IR=NOT_EXECUTED'
+      - name: Deny external libc or native FFI imports in guest object
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          clang -std=c11 -O0 -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -c tests/linked_guest_host_stub.c -o .build/pure_guest.o
+          bash tools/verify_guest_object_imports.sh .build/pure_guest.o
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          cat >"$tmp/host-ffi.c" <<'C'
+          #include <stdlib.h>
+          int host_ffi(void) { return system("SHOULD_NOT_EXECUTE"); }
+          C
+          clang -std=c11 -O0 -Wall -Wextra -Werror -pedantic \
+            -c "$tmp/host-ffi.c" -o "$tmp/host-ffi.o"
+          status=0
+          bash tools/verify_guest_object_imports.sh "$tmp/host-ffi.o" \
+            >"$tmp/rejected.log" 2>&1 || status=$?
+          test "$status" -eq 2
+          grep -F 'ATTOXP_GUEST_OBJECT_EXTERNAL_SYMBOL_REJECTED' "$tmp/rejected.log"
+          echo 'ATTOXP_HOST_FFI_IMPORT_MUTATION_DENIED=PASS'
+          echo 'OFFICIAL_ATTO_COMPILER=NOT_EXECUTED'
       - name: Compile production native runtime and C stub through exact guest ABI
         shell: bash
         run: |

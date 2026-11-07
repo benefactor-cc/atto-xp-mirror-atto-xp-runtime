@@ -55,6 +55,9 @@ python3 tools/verify_guest_llvm_abi.py "$work/guest.ll"
 printf '%s  %s\n' "$ATTOXP_CLANG_SHA256" "$ATTOXP_CLANG" | sha256sum -c - >&2
 "$ATTOXP_CLANG" -Werror -Wno-override-module -x ir -c "$work/guest.ll" \
   -o "$work/guest.o"
+# No guest import of libc, native FFI, or unresolved host symbols is
+# admitted for this intentionally pure scalar ABI v1.
+bash tools/verify_guest_object_imports.sh "$work/guest.o"
 for name in axp_guest_abi_major axp_guest_abi_minor axp_guest_init \
             axp_guest_update axp_guest_node_count axp_guest_node_kind \
             axp_guest_node_parent axp_guest_node_action axp_guest_node_text_len \

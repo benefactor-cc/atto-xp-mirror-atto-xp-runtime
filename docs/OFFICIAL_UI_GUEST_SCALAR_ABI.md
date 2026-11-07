@@ -86,3 +86,16 @@ LLVM_GUEST_HOST_VIEW_CANDIDATE, because it cannot attest the compiler source
 build, builder workload identity, step execution or signer trust root.
 A reviewer must verify those external assertions; no claim of trusted
 source-to-binary provenance or actual UIKit/Android Views/desktop UI is made.
+
+## Native guest object import-denial boundary
+
+The scalar guest v1 is pure and does not require external native symbols.
+The protected official compiler admission script now rejects any undefined
+symbol in the just-produced guest object before linking it to libc or the
+native runtime. This denies accidental or deliberately introduced external
+libc/FFI imports at the object boundary. The host-negative CI compiles a C
+object containing an unresolved system() call and requires an explicit denial;
+it also verifies the C guest double has no external imports. This is not an
+OS process sandbox: code that is already native can access local memory and
+make system calls without imported symbols. Host-derived IR and C objects
+remain host reference evidence, NOT the official compiler guest proof.
