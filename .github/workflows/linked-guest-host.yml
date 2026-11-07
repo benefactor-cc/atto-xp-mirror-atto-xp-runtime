@@ -44,6 +44,23 @@ jobs:
           grep -Fx 'ATTOXP_LINKED_GUEST_SCALAR_FUNCTION_TABLE_AND_HOST_VIEW=PASS' \
             .build/linked_guest_host.log
           grep -Fx 'ATTOXP_UI_TOOLKIT=NOT_EXECUTED' .build/linked_guest_host.log
+      - name: Native adapter must quarantine oversized but syntactically valid guest text
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+            -DAXP_TEST_OVERSIZED_VIEW \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/linked_guest_table.c tests/linked_guest_oversize_stub.c \
+            tests/linked_guest_view_driver.c -o .build/linked_guest_oversized
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            .build/linked_guest_oversized | tee .build/linked_guest_oversized.log
+          grep -Fx 'ATTOXP_OVERSIZED_NATIVE_VIEW_BUFFER_DENIED=PASS' \
+            .build/linked_guest_oversized.log
       - name: Kill source mutation of guest reducer and prove host assertions matter
         shell: bash
         run: |

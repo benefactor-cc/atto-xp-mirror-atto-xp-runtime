@@ -70,6 +70,18 @@ static axp_app *make(native_recorder *r) {
 int main(void) {
   native_recorder ui,other;
   axp_app *app=make(&ui);
+#if defined(AXP_TEST_OVERSIZED_VIEW)
+  /* A valid UTF-8 view larger than this native adapter's local buffer must
+   * fail closed and quarantine without overflowing or claiming a commit. */
+  assert(axp_app_start(app)==AXP_UI_QUARANTINED);
+  assert(axp_app_quarantined(app));
+  assert(axp_app_failure(app)==AXP_UI_BAD_ARGUMENT);
+  assert(ui.quarantines==1 && ui.committed==0);
+  assert(axp_app_close(app)==AXP_UI_OK);
+  axp_app_destroy(app);
+  puts("ATTOXP_OVERSIZED_NATIVE_VIEW_BUFFER_DENIED=PASS");
+  return 0;
+#else
   assert(axp_app_start(app)==AXP_UI_OK);
   assert(!strcmp(ui.counter,"n=0") && !strcmp(ui.button,"press"));
   assert(ui.committed==1 && ui.created==3 && ui.quarantines==0);
@@ -109,4 +121,5 @@ int main(void) {
   puts("ATTOXP_LINKED_GUEST_SCALAR_FUNCTION_TABLE_AND_HOST_VIEW=PASS");
   puts("ATTOXP_UI_TOOLKIT=NOT_EXECUTED");
   return 0;
+#endif
 }
