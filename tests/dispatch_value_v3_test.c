@@ -18,7 +18,13 @@ typedef struct value_host {
   axp_dispatch_value_v3 values[128];
   axp_dispatch_value_v3 latest;
   int reject_post;
+  int adapter_retired;
 } value_host;
+static int guarded_value_ui_thread(void *ctx) {
+  value_host *h = ctx;
+  assert(!h->adapter_retired && "retired native adapter context was touched");
+  return pthread_equal(pthread_self(), h->native.ui) != 0;
+}
 static axp_ui_result post_value(void *ctx, axp_dispatch_value_v3 value) {
   value_host *host = ctx;
   assert(value.generation != 0);
@@ -289,12 +295,17 @@ static void test_scheduler_rejection_releases_ticket(void) {
 }
 static void test_settle_post_destroy(void) {
   value_host h;init_value(&h);
-  axp_app *app=new_value_app(&h);
+  axp_adapter_v3 adapter=value_adapter(&h);
+  adapter.base.base.is_ui_thread=guarded_value_ui_thread;
+  axp_app *app=NULL;
+  assert(axp_app_create(&GUEST,&adapter.base.base,&app)==AXP_UI_OK);
+  assert(axp_app_start(app)==AXP_UI_OK);
   assert(axp_app_press(app,h.native.recorder.button)==AXP_UI_QUEUED);
   const axp_dispatch_value_v3 value=h.latest;
   assert(axp_app_pending_dispatches(app)==1);
   assert(axp_app_close(app)==AXP_UI_OK);
   axp_app_destroy(app);
+  h.adapter_retired=1; /* any is_ui_thread(ctx) call is now a test failure */
   assert(axp_dispatch_value_settle(value)==AXP_UI_CLOSED_SCENE);
   assert(axp_dispatch_value_settle(value)==AXP_UI_STALE);
   assert(axp_dispatch_value_cancel(value)==AXP_UI_STALE);
@@ -393,7 +404,29 @@ static void test_v3_mixed_action_identity(void) {
   }
   puts("ATTOXP_V3_DISTINCT_ACTION_SELECTION_128_PASS");
 }
+static void test_quarantine_skips_retired_context(void) {
+  value_host h;init_value(&h);
+  axp_adapter_v3 adapter=value_adapter(&h);
+  adapter.base.base.is_ui_thread=guarded_value_ui_thread;
+  axp_guest_v1 guest=GUEST;
+  guest.node_count=bad_second_view_count;
+  axp_app *app=NULL;
+  assert(axp_app_create(&guest,&adapter.base.base,&app)==AXP_UI_OK);
+  assert(axp_app_start(app)==AXP_UI_OK);
+  assert(axp_app_press(app,h.native.recorder.button)==AXP_UI_QUEUED);
+  assert(axp_app_press(app,h.native.recorder.button)==AXP_UI_QUEUED);
+  assert(axp_dispatch_value_settle(h.values[0])==AXP_UI_QUARANTINED);
+  assert(axp_app_quarantined(app));
+  h.adapter_retired=1;
+  assert(axp_dispatch_value_settle(h.values[1])==AXP_UI_QUARANTINED);
+  assert(axp_app_pending_dispatches(app)==0);
+  assert(axp_app_close(app)==AXP_UI_OK);
+  axp_app_destroy(app);
+  drop_host(&h.native);
+  puts("ATTOXP_V3_QUARANTINE_SKIPS_RETIRED_ADAPTER=PASS");
+}
 int main(void) {
+  test_quarantine_skips_retired_context();
   test_v3_mixed_action_identity();
   test_scheduler_rejection_releases_ticket();
   test_settle_post_destroy();

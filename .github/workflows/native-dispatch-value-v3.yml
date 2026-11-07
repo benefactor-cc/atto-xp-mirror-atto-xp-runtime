@@ -48,6 +48,7 @@ jobs:
           grep -Fx 'ATTOXP_V3_DISTINCT_ACTION_SELECTION_128_PASS' .build/value-v3-receipt.log
           grep -Fx 'ATTOXP_V3_REJECTED_SCHEDULER_AUTO_CANCEL=PASS' .build/value-v3-receipt.log
           grep -Fx 'ATTOXP_V3_POST_DESTROY_SETTLE_CLOSED_ONCE=PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_QUARANTINE_SKIPS_RETIRED_ADAPTER=PASS' .build/value-v3-receipt.log
           grep -Fx 'ATTOXP_V3_SCALAR_GUEST=HOST_C_ONLY' .build/value-v3-receipt.log
       - name: Fail-closed bounded zero-entropy exhaustion
         shell: bash
@@ -299,6 +300,38 @@ jobs:
           if test "$status" -eq 0; then echo 'ATTOXP_V3_GLOBAL_QUOTA_MUTATION_SURVIVED' >&2; exit 1; fi
           grep -F 'Assertion' "$work/out"
           echo 'ATTOXP_V3_GLOBAL_QUOTA_MUTATION_KILLED=PASS'
+      - name: Kill V3 late-context callback admission after close or quarantine
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/native"
+          ln -s "$PWD/include" "$work/include"
+          cp native/attoxp_app.c "$work/native/attoxp_app.c"
+          python3 - "$work/native/attoxp_app.c" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); source=p.read_text()
+          original='if (already_closed || already_quarantined) {'
+          assert source.count(original)==1, "late-context admission anchor drift"
+          p.write_text(source.replace(original,
+                                      'if (already_closed && already_quarantined) {'))
+          PY
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c "$work/native/attoxp_app.c" \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o "$work/mutant"
+          status=0
+          "$work/mutant" >"$work/out" 2>&1 || status=$?
+          if test "$status" -eq 0; then
+            echo 'ATTOXP_V3_LATE_ADAPTER_CONTEXT_MUTANT_SURVIVED' >&2
+            exit 1
+          fi
+          grep -F 'Assertion' "$work/out"
+          echo 'ATTOXP_V3_LATE_ADAPTER_CONTEXT_MUTATION_KILLED=PASS'
       - name: Verify exact source HEAD and tracked bytes unchanged
         shell: bash
         env:

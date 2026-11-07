@@ -113,3 +113,18 @@ buffer with success status on every call, and checks failure after exactly
 four draws, a NULL app output, and successful native cleanup. Another
 source mutation widens the loop to five; the executable test must reject it.
 This is Linux host evidence, not a cross-platform RNG parity result.
+
+## Late values must not touch retired UI adapter context
+
+When `axp_app_close` or quarantine has already revoked the scene, no guest
+update or platform callback should be necessary to retire a pending V3
+value. The V3 settle function first inspects closed/quarantined state under
+the app's native queue mutex, **before** calling the adapter's external
+`is_ui_thread(ctx)` predicate. A late token can therefore be retired without
+consulting a platform UI context that the scene owner has already shut down.
+Dedicated tests set an adapter-retired sentinel that asserts on any late
+thread-check callback after close/destroy or quarantine. Correct terminal
+outcomes are CLOSED_SCENE and QUARANTINED respectively. A platform adapter
+still must join any **already in-flight** callbacks that started before
+close; this native check does not universally manage arbitrary external
+context destruction races.

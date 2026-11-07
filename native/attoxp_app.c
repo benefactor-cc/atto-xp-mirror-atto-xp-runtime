@@ -701,6 +701,18 @@ axp_ui_result axp_dispatch_value_settle(axp_dispatch_value_v3 token) {
   axp_app *a = NULL; uint64_t sequence = 0;
   axp_ui_result admitted = value_claim(token, &a, &sequence);
   if (admitted != AXP_UI_OK) return admitted;
+  /* A UI scheduler may deliver a value after the owner has destroyed the
+   * scene and retired its platform adapter context. Detect terminal state
+   * from native-owned memory BEFORE calling is_ui_thread(ctx); no guest or
+   * adapter callback is needed to retire a closed/quarantined value. */
+  axp_mutex_lock(&a->queue_mu);
+  const int already_closed = a->closed || a->destroy_requested;
+  const int already_quarantined = a->quarantined;
+  axp_mutex_unlock(&a->queue_mu);
+  if (already_closed || already_quarantined) {
+    value_retire(token, a);
+    return already_closed ? AXP_UI_CLOSED_SCENE : AXP_UI_QUARANTINED;
+  }
   if (!a->adapter.is_ui_thread(a->adapter.ctx)) {
     value_restore(token);
     return AXP_UI_WRONG_THREAD;
