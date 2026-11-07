@@ -166,7 +166,51 @@ static void test_close_during_blocked_scheduler_post(void) {
   puts("ATTOXP_V3_POST_CLOSE_SCHEDULER_ACCEPT_REJECT_RACES=48_PASS");
 }
 
+/* The same later token may be offered for UI settlement while a worker
+ * races to cancel it. If settlement is deferred, the claim must be restored
+ * and the cancellation must eventually be retryable. */
+static void test_deferred_same_value_cancel_race(void) {
+  for(unsigned iteration=0;iteration<64;iteration++) {
+    value_host h;init_value(&h);
+    axp_app *app=new_value_app(&h);
+    assert(axp_app_press(app,h.native.recorder.button)==AXP_UI_QUEUED);
+    assert(axp_app_press(app,h.native.recorder.button)==AXP_UI_QUEUED);
+    const axp_dispatch_value_v3 earlier=h.values[0],later=h.values[1];
+    race_value r;
+    memset(&r,0,sizeof r);
+    r.value=later;
+    assert(pthread_mutex_init(&r.mu,NULL)==0);
+    assert(pthread_cond_init(&r.go_cv,NULL)==0);
+    pthread_t worker;
+    assert(pthread_create(&worker,NULL,race_cancel_value,&r)==0);
+    assert(pthread_mutex_lock(&r.mu)==0);
+    r.go=1;
+    assert(pthread_cond_signal(&r.go_cv)==0);
+    assert(pthread_mutex_unlock(&r.mu)==0);
+    const axp_ui_result settle=axp_dispatch_value_settle(later);
+    assert(pthread_join(worker,NULL)==0);
+    assert(settle==AXP_UI_QUEUED || settle==AXP_UI_STALE);
+    assert(r.cancel_result==AXP_UI_OK || r.cancel_result==AXP_UI_STALE);
+    if(r.cancel_result==AXP_UI_STALE) {
+      assert(settle==AXP_UI_QUEUED);
+      assert(axp_dispatch_value_cancel(later)==AXP_UI_OK);
+    }
+    assert(axp_dispatch_value_cancel(earlier)==AXP_UI_OK);
+    assert(axp_app_state(app)==0 && axp_app_revision(app)==1);
+    assert(axp_app_pending_events(app)==0 &&
+           axp_app_pending_dispatches(app)==0);
+    assert(axp_dispatch_value_settle(later)==AXP_UI_STALE);
+    assert(pthread_cond_destroy(&r.go_cv)==0);
+    assert(pthread_mutex_destroy(&r.mu)==0);
+    assert(axp_app_close(app)==AXP_UI_OK);
+    axp_app_destroy(app);
+    drop_host(&h.native);
+  }
+  puts("ATTOXP_V3_DEFERRED_SAME_VALUE_CANCEL_RACES=64_PASS");
+}
+
 int main(void) {
+  test_deferred_same_value_cancel_race();
   test_head_of_line_defers_without_consumption();
   test_fifo_scene_isolation_and_foreign_button();
   test_fifo_close_retires_deferred_value();

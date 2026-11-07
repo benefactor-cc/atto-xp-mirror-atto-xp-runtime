@@ -65,6 +65,8 @@ jobs:
             .build/attoxp-v3-fifo-races.log
           grep -Fx 'ATTOXP_V3_FIFO_DEFERRED_VALUE_CLOSE_DESTROY=PASS' \
             .build/attoxp-v3-fifo-races.log
+          grep -Fx 'ATTOXP_V3_DEFERRED_SAME_VALUE_CANCEL_RACES=64_PASS' \
+            .build/attoxp-v3-fifo-races.log
           grep -Fx 'ATTOXP_V3_POST_CLOSE_SCHEDULER_ACCEPT_REJECT_RACES=48_PASS' \
             .build/attoxp-v3-fifo-races.log
           grep -Fx 'ATTOXP_V3_FIFO_HOST_NATIVE_ONLY' \

@@ -37,6 +37,8 @@ jobs:
             tests/dispatch_value_v3_fifo_test.c -o .build/attoxp_v3_fifo_tsan
           TSAN_OPTIONS='halt_on_error=1:exitcode=88' \
             .build/attoxp_v3_fifo_tsan | tee .build/attoxp-v3-fifo-tsan.log
+          grep -Fx 'ATTOXP_V3_DEFERRED_SAME_VALUE_CANCEL_RACES=64_PASS' \
+            .build/attoxp-v3-fifo-tsan.log
           grep -Fx 'ATTOXP_V3_POST_CLOSE_SCHEDULER_ACCEPT_REJECT_RACES=48_PASS' \
             .build/attoxp-v3-fifo-tsan.log
           grep -Fx 'ATTOXP_V3_FIFO_HOST_NATIVE_ONLY' .build/attoxp-v3-fifo-tsan.log

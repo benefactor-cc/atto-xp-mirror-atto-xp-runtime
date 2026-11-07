@@ -40,6 +40,10 @@ late value without accessing retired adapter context.
   scene's execution; foreign button tokens are rejected.
 - Deferred token after close/destroy is terminally CLOSED_SCENE and does not
   execute guest code.
+- 64 additional same-value cancellation-vs-deferred-settlement pthread
+  races prove a temporary claim is restored or canceled without executing a
+  later action, and any cancellation that loses to the temporary claim can
+  retry after the first attempt returns.
 - 48 pthread scheduler-post/close races cover *both* accepted and rejected
   scheduler posts while a producer is suspended in a platform callback.
   Producers are joined before owner destruction. Automatic refusal rollback

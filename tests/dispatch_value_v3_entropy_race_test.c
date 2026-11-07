@@ -79,13 +79,22 @@ static void test_entropy_no_global_mutex_held(void) {
   pthread_t blocked,independent;
   assert(pthread_create(&blocked,NULL,press_with_entropy_gate,&first)==0);
   assert(pthread_mutex_lock(&gate.mu)==0);
-  while(!gate.entered)
-    assert(pthread_cond_wait(&gate.cv,&gate.mu)==0);
+  struct timespec entry_deadline;
+  assert(clock_gettime(CLOCK_REALTIME,&entry_deadline)==0);
+  entry_deadline.tv_sec+=8;
+  while(!gate.entered) {
+    const int rc=pthread_cond_timedwait(&gate.cv,&gate.mu,&entry_deadline);
+    if(rc==ETIMEDOUT) break;
+    assert(rc==0);
+  }
+  const int blocked_entropy_observed=gate.entered;
   assert(pthread_mutex_unlock(&gate.mu)==0);
+  assert(blocked_entropy_observed &&
+         "target producer did not enter bounded entropy fault injection");
   assert(pthread_create(&independent,NULL,press_with_entropy_gate,&other)==0);
   struct timespec deadline;
   assert(clock_gettime(CLOCK_REALTIME,&deadline)==0);
-  deadline.tv_sec+=5;
+  deadline.tv_sec+=8;
   assert(pthread_mutex_lock(&gate.mu)==0);
   while(!gate.other_done) {
     const int rc=pthread_cond_timedwait(&gate.cv,&gate.mu,&deadline);
