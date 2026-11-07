@@ -100,3 +100,16 @@ The native CI requires a source mutation substituting the wrong queue token
 be rejected by an actual failing assertion, in addition to nonce, claim and
 retirement mutations. The scheduler-refusal test similarly checks that the
 automatic rollback is observable and releases all quotas.
+
+## Zero-output entropy denial and retry limit
+
+A native CSPRNG provider can return successfully yet repeatedly supply an
+invalid all-zero 64-bit value. Previous native `random_u64` code retried
+forever in this case, potentially blocking app initialization or token
+creation. The new loop permits at most **four** random draws and fails
+closed if all four are zero or the provider fails. The production native
+fault-injection fixture links GNU `--wrap=getentropy`, returns a zero-filled
+buffer with success status on every call, and checks failure after exactly
+four draws, a NULL app output, and successful native cleanup. Another
+source mutation widens the loop to five; the executable test must reject it.
+This is Linux host evidence, not a cross-platform RNG parity result.

@@ -87,10 +87,14 @@ static int random_bytes(void *out, size_t n) {
 #endif
 }
 static int random_u64(uint64_t *out) {
-  do {
+  /* CSPRNG failure or a broken host entropy provider must not spin forever
+   * producing an invalid nonce. Four independent zero draws are an admission
+   * failure; zero is reserved by every scene/token ABI. */
+  for (unsigned attempt=0; attempt<4u; ++attempt) {
     if (!random_bytes(out, sizeof *out)) return 0;
-  } while (*out == 0);
-  return 1;
+    if (*out != 0) return 1;
+  }
+  return 0;
 }
 
 static axp_handle from_ui(axp_ui_handle_v1 h) {
