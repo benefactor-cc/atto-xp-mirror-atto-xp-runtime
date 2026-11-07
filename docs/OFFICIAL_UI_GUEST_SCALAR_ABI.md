@@ -50,3 +50,21 @@ toolkit/device execution and five-backend parity remain NOT_EXECUTED.
 
 No synthetic LLVM IR, committed IR, C double or zero-step runner is permitted
 to certify official AttoLang guest execution.
+
+## Typed LLVM IR guest admission (reviewed follow-up)
+
+A symbol named `axp_guest_update` can still have the wrong LLVM signature
+or a non-C calling convention. The official compiler acceptance script now
+calls `tools/verify_guest_llvm_abi.py` on the *actual* newly compiled .atto IR
+before Clang compilation and C linkage. This rejects missing/duplicate
+exports, incorrect `i64` return types, wrong parameter count/types, pointer
+or variadic parameters, non-default calling conventions, malformed headers,
+quoted/aliased declarations, oversized or noncanonical IR. Unknown header
+shapes are rejected pending explicit compiler/backend review.
+
+Host CI exercises the verifier against synthetic positive/negative LLVM IR
+and actual Clang-generated IR from the **C guest double**. These tests prove
+the admission logic can detect deliberately malformed signatures; they are
+not the official AttoLang compiler output, not signed compiler provenance,
+and not actual native UI toolkit execution. Only the separately approved
+compiler lane may establish an actual compiler-generated guest.

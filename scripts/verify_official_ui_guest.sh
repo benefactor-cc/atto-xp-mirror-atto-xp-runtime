@@ -42,7 +42,12 @@ fi
   > "$work/guest.ll" 2>"$work/guest.compiler.stderr"
 test -s "$work/guest.ll"
 test ! -s "$work/guest.compiler.stderr"
+# Check all ten actual LLVM function definitions, i64 parameter arity and
+# default C calling convention *before* linking a C function pointer table.
+# nm alone validates symbol names, not call signatures.
+python3 tools/verify_guest_llvm_abi.py "$work/guest.ll"
 # Only compiler-produced IR is used for the native object.
+printf '%s  %s\n' "$ATTOXP_CLANG_SHA256" "$ATTOXP_CLANG" | sha256sum -c - >&2
 "$ATTOXP_CLANG" -Werror -Wno-override-module -x ir -c "$work/guest.ll" \
   -o "$work/guest.o"
 for name in axp_guest_abi_major axp_guest_abi_minor axp_guest_init \
@@ -54,6 +59,7 @@ for name in axp_guest_abi_major axp_guest_abi_minor axp_guest_init \
     exit 5
   }
 done
+printf '%s  %s\n' "$ATTOXP_CLANG_SHA256" "$ATTOXP_CLANG" | sha256sum -c - >&2
 "$ATTOXP_CLANG" -std=c11 -O2 -Wall -Wextra -Werror -pedantic -UNDEBUG \
   -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
   native/attoxp_handle_table.c native/attoxp_app.c \
@@ -79,4 +85,5 @@ printf 'APP_SOURCE_SHA256=%s\n' "$(sha256sum tests/attoxp_guest_counter.atto | c
 printf 'APPROVED_COMPILER_BINARY_SHA256=%s\n' "$ATTOXP_ATTO_LLVM_SHA256"
 sha256sum "$work/guest.ll" "$work/guest.o" "$work/guest-host-view"
 echo 'SOURCE_TO_BINARY_ATTESTATION=EXTERNAL_REVIEW_REQUIRED'
+echo 'LLVM_GUEST_ABI_SIGNATURE_GATE=PASS'
 echo 'NATIVE_PLATFORM_UI=NOT_EXECUTED'

@@ -26,6 +26,13 @@ jobs:
             "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
           (cd vendor/attoxp && sha256sum -c SHA256SUMS)
           sha256sum tests/attoxp_guest_counter.atto
+      - name: Audit LLVM guest signatures against C function table (host-negative)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_guest_llvm_abi.py' -v |& tee "$RUNNER_TEMP/guest-abi-typing.log"
+          grep -F 'OK' "$RUNNER_TEMP/guest-abi-typing.log"
+          echo 'LLVM_ABI_TEST_FIXTURES=HOST_C_AND_SYNTHETIC_IR_ONLY'
       - name: Compile production native runtime and C stub through exact guest ABI
         shell: bash
         run: |
