@@ -26,6 +26,18 @@ jobs:
             "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
           (cd vendor/attoxp && sha256sum -c SHA256SUMS)
           sha256sum tests/attoxp_guest_counter.atto
+      - name: Reject unprovisioned official compiler rather than emitting guest PASS
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          result="$(env -u ATTOXP_ATTO_LLVM_COMPILER bash scripts/verify_official_ui_guest.sh 2>&1)"
+          status=$?
+          set -e
+          test "$status" -ne 0
+          grep -F 'approved LLVM compiler binary required' <<<"$result"
+          ! grep -Fq 'ATTOXP_BINARY_PINNED_LLVM_GUEST_HOST_VIEW_CANDIDATE=PASS' <<<"$result"
+          echo 'ATTOXP_UNPROVISIONED_OFFICIAL_LLVM_GUEST=NOT_EXECUTED'
       - name: Audit LLVM guest signatures against C function table (host-negative)
         shell: bash
         run: |

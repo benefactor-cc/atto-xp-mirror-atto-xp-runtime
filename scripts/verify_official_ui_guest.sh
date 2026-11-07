@@ -2,6 +2,10 @@
 # Requires external authorization and pinning of production compiler bytes.
 # No downloaded compiler source and no synthetic LLVM IR fallback.
 set -euo pipefail
+umask 077
+# Do not resolve build tools through user-writable PATH entries on a
+# specially provisioned private runner.
+export PATH=/usr/bin:/bin
 export LC_ALL=C
 cd "$(/usr/bin/dirname "$0")/.."
 : "${ATTOXP_ATTO_LLVM_COMPILER:?approved LLVM compiler binary required}"
@@ -17,6 +21,7 @@ test "$(git rev-parse HEAD)" = "$ATTOXP_EXPECTED_HEAD"
 test "$(git rev-parse 'HEAD^{tree}')" = "$ATTOXP_EXPECTED_TREE"
 git diff --quiet --exit-code
 git diff --cached --quiet --exit-code
+test -z "$(git ls-files --others --exclude-standard)"
 check_executable() {
   local path="$1" digest="$2"
   [[ "$path" = /* && -f "$path" && -x "$path" && ! -L "$path" &&
@@ -79,11 +84,13 @@ if test -s "$work/invalid.ll"; then
   echo 'invalid source emitted usable LLVM IR' >&2
   exit 7
 fi
-printf 'ATTOXP_OFFICIAL_LLVM_GUEST_TO_NATIVE_HOST_VIEW=PASS head=%s tree=%s\n' \
+printf 'ATTOXP_BINARY_PINNED_LLVM_GUEST_HOST_VIEW_CANDIDATE=PASS head=%s tree=%s\n' \
   "$ATTOXP_EXPECTED_HEAD" "$ATTOXP_EXPECTED_TREE"
 printf 'APP_SOURCE_SHA256=%s\n' "$(sha256sum tests/attoxp_guest_counter.atto | cut -d' ' -f1)"
 printf 'APPROVED_COMPILER_BINARY_SHA256=%s\n' "$ATTOXP_ATTO_LLVM_SHA256"
 sha256sum "$work/guest.ll" "$work/guest.o" "$work/guest-host-view"
+printf '%s  %s\n' "$ATTOXP_CLANG_SHA256" "$ATTOXP_CLANG" | sha256sum -c - >&2
 echo 'SOURCE_TO_BINARY_ATTESTATION=EXTERNAL_REVIEW_REQUIRED'
+echo 'COMPILER_BUILD_RUN_AND_STEPS=INDEPENDENT_REVIEW_REQUIRED'
 echo 'LLVM_GUEST_ABI_SIGNATURE_GATE=PASS'
 echo 'NATIVE_PLATFORM_UI=NOT_EXECUTED'

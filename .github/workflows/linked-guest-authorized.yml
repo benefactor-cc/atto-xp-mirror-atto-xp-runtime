@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/verify_official_ui_guest.sh | tee "$RUNNER_TEMP/attoxp-official-ui-guest.txt"
-          grep -F 'ATTOXP_OFFICIAL_LLVM_GUEST_TO_NATIVE_HOST_VIEW=PASS' \
+          grep -F 'ATTOXP_BINARY_PINNED_LLVM_GUEST_HOST_VIEW_CANDIDATE=PASS' \
             "$RUNNER_TEMP/attoxp-official-ui-guest.txt"
           grep -Fx 'NATIVE_PLATFORM_UI=NOT_EXECUTED' \
             "$RUNNER_TEMP/attoxp-official-ui-guest.txt"

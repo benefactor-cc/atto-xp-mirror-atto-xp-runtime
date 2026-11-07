@@ -72,3 +72,17 @@ compiler lane may establish an actual compiler-generated guest.
 ## One-digit counter upper bound
 
 The first canonical self-contained scalar fixture implements only one ASCII digit, not general integer-to-string conversion. It now saturates at **9** instead of emitting punctuation for values above 9. The host C double mirrors that behavior; the executable harness drives twelve presses, checks state 9 and the literal view n=9, and requires that a production-C-stub mutation weakening the limit be detected. Host-only C tests do not establish compiled AttoLang execution.
+
+## Private-runner admission security and honest labels
+
+The protected build script now scrubs executable PATH to /usr/bin:/bin,
+uses a restrictive umask, requires a clean tracked AND untracked source
+worktree, and rechecks the approved Clang binary digest after compiling.
+Ordinary PR CI attempts to invoke the official lane without a compiler
+and requires it to fail before any guest success marker is printed.
+
+Even with an approved hash, this lane labels success as a BINARY_PINNED
+LLVM_GUEST_HOST_VIEW_CANDIDATE, because it cannot attest the compiler source
+build, builder workload identity, step execution or signer trust root.
+A reviewer must verify those external assertions; no claim of trusted
+source-to-binary provenance or actual UIKit/Android Views/desktop UI is made.
