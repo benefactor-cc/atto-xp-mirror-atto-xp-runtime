@@ -23,9 +23,15 @@ static axp_ui_result create(void *ctx,uint32_t id,uint32_t kind,uint32_t parent,
   r->created++;
   if(id==1) { assert(kind==1 && parent==0 && text[0]=='\0' && !token); }
   else if(id==2) {
-    assert(kind==3 && parent==1 && !token); strcpy(r->counter,text);
+    assert(kind==3 && parent==1 && !token);
+    const size_t len=strlen(text);
+    if (len>=sizeof r->counter) return AXP_UI_BAD_ARGUMENT;
+    memcpy(r->counter,text,len+1);
   } else if(id==3) {
-    assert(kind==4 && parent==1 && token); strcpy(r->button,text);
+    assert(kind==4 && parent==1 && token);
+    const size_t len=strlen(text);
+    if (len>=sizeof r->button) return AXP_UI_BAD_ARGUMENT;
+    memcpy(r->button,text,len+1);
     r->press_token=*token;
   } else assert(0 && "unrecognized guest node");
   return AXP_UI_OK;
@@ -33,7 +39,9 @@ static axp_ui_result create(void *ctx,uint32_t id,uint32_t kind,uint32_t parent,
 static axp_ui_result set(void *ctx,uint32_t id,const char *text) {
   native_recorder *r=(native_recorder *)ctx;
   assert(id==2);
-  strcpy(r->counter,text);
+  const size_t len=strlen(text);
+  if (len>=sizeof r->counter) return AXP_UI_BAD_ARGUMENT;
+  memcpy(r->counter,text,len+1);
   r->updates++;
   return AXP_UI_OK;
 }
