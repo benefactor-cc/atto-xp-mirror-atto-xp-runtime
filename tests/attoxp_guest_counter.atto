@@ -6,7 +6,9 @@ pub fnc axp_guest_abi_minor(): int { return 0; }
 pub fnc axp_guest_init(): int { return 0; }
 
 pub fnc axp_guest_update(int state, int action): int {
-  if (action == 1) { return state + 1; } fi
+  // The scalar-only fixture renders exactly one ASCII digit, 0 through 9.
+  // Saturate instead of emitting punctuation for values beyond 9.
+  if (action == 1 && state >= 0 && state < 9) { return state + 1; } fi
   return state;
 }
 pub fnc axp_guest_node_count(int state): int { return 3; }

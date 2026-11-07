@@ -4,7 +4,7 @@ int64_t axp_guest_abi_major(void) { return 1; }
 int64_t axp_guest_abi_minor(void) { return 0; }
 int64_t axp_guest_init(void) { return 0; }
 int64_t axp_guest_update(int64_t state, int64_t action) {
-  return action == 1 ? state + 1 : state;
+  return action == 1 && state >= 0 && state < 9 ? state + 1 : state;
 }
 int64_t axp_guest_node_count(int64_t state) { (void)state; return 3; }
 int64_t axp_guest_node_kind(int64_t state,int64_t node) {

@@ -119,6 +119,22 @@ int main(void) {
   assert(axp_app_revision(app)==3 && ui.committed==3);
   assert(!axp_app_quarantined(app));
   axp_app_destroy(app);
+
+  /* Never display punctuation after the single-digit guest reaches 9. */
+  native_recorder bounded;
+  axp_app *counter=make(&bounded);
+  assert(axp_app_start(counter)==AXP_UI_OK);
+  for(int i=0;i<12;++i) {
+    assert(axp_app_press(counter,bounded.press_token)==AXP_UI_QUEUED);
+    assert(axp_app_drain(counter)==AXP_UI_OK);
+  }
+  assert(axp_app_state(counter)==9 && axp_app_revision(counter)==10);
+  assert(!strcmp(bounded.counter,"n=9") && bounded.committed==10);
+  assert(bounded.updates==9 && bounded.post_calls==12);
+  assert(!axp_app_quarantined(counter));
+  assert(axp_app_close(counter)==AXP_UI_OK);
+  axp_app_destroy(counter);
+  puts("ATTOXP_ONE_DIGIT_COUNTER_SATURATION=PASS");
   puts("ATTOXP_LINKED_GUEST_SCALAR_FUNCTION_TABLE_AND_HOST_VIEW=PASS");
   puts("ATTOXP_UI_TOOLKIT=NOT_EXECUTED");
   return 0;

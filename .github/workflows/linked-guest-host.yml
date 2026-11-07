@@ -50,6 +50,7 @@ jobs:
             .build/linked_guest_host | tee .build/linked_guest_host.log
           grep -Fx 'ATTOXP_LINKED_GUEST_SCALAR_FUNCTION_TABLE_AND_HOST_VIEW=PASS' \
             .build/linked_guest_host.log
+          grep -Fx 'ATTOXP_ONE_DIGIT_COUNTER_SATURATION=PASS' .build/linked_guest_host.log
           grep -Fx 'ATTOXP_UI_TOOLKIT=NOT_EXECUTED' .build/linked_guest_host.log
       - name: Native adapter must quarantine oversized but syntactically valid guest text
         shell: bash
@@ -75,9 +76,9 @@ jobs:
           ulimit -c 0
           tmp="$(mktemp -d)"
           trap 'rm -rf -- "$tmp"' EXIT
-          sed 's/return action == 1 ? state + 1 : state;/return action == 1 ? state - 0 : state;/' \
+          sed 's/return action == 1 \&\& state >= 0 \&\& state < 9 ? state + 1 : state;/return action == 1 \&\& state >= 0 \&\& state < 9 ? state - 0 : state;/' \
             tests/linked_guest_host_stub.c > "$tmp/mutant.c"
-          grep -F 'return action == 1 ? state - 0 : state;' "$tmp/mutant.c"
+          grep -F 'return action == 1 && state >= 0 && state < 9 ? state - 0 : state;' "$tmp/mutant.c"
           clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
             -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
             native/attoxp_handle_table.c native/attoxp_app.c \
@@ -92,6 +93,23 @@ jobs:
           fi
           grep -F 'Assertion' "$tmp/mutant.log"
           echo 'ATTOXP_HOST_STUB_REDUCER_MUTATION_KILLED=PASS'
+          sed 's/state < 9 ? state + 1/state < 90 ? state + 1/' \
+            tests/linked_guest_host_stub.c > "$tmp/cap-mutant.c"
+          grep -F 'state < 90 ? state + 1' "$tmp/cap-mutant.c"
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/linked_guest_table.c "$tmp/cap-mutant.c" \
+            tests/linked_guest_view_driver.c -o "$tmp/cap-mutant"
+          status=0
+          "$tmp/cap-mutant" >"$tmp/cap-mutant.log" 2>&1 || status=$?
+          if test "$status" -eq 0; then
+            echo 'ATTOXP_COUNTER_BOUNDARY_SOURCE_MUTANT_SURVIVED' >&2
+            exit 1
+          fi
+          grep -F 'Assertion' "$tmp/cap-mutant.log"
+          echo 'ATTOXP_COUNTER_BOUNDARY_SOURCE_MUTANT_KILLED=PASS'
           echo 'OFFICIAL_ATTO_COMPILER_GUEST=NOT_EXECUTED'
       - name: Recheck source HEAD and tracked content after test
         shell: bash

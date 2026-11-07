@@ -68,3 +68,7 @@ the admission logic can detect deliberately malformed signatures; they are
 not the official AttoLang compiler output, not signed compiler provenance,
 and not actual native UI toolkit execution. Only the separately approved
 compiler lane may establish an actual compiler-generated guest.
+
+## One-digit counter upper bound
+
+The first canonical self-contained scalar fixture implements only one ASCII digit, not general integer-to-string conversion. It now saturates at **9** instead of emitting punctuation for values above 9. The host C double mirrors that behavior; the executable harness drives twelve presses, checks state 9 and the literal view n=9, and requires that a production-C-stub mutation weakening the limit be detected. Host-only C tests do not establish compiled AttoLang execution.
