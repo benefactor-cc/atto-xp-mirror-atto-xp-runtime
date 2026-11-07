@@ -45,6 +45,35 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_guest_llvm_abi.py' -v |& tee "$RUNNER_TEMP/guest-abi-typing.log"
           grep -F 'OK' "$RUNNER_TEMP/guest-abi-typing.log"
           echo 'LLVM_ABI_TEST_FIXTURES=HOST_C_AND_SYNTHETIC_IR_ONLY'
+      - name: Mutate the real LLVM ABI verifier and prove negative cases detect bypass
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/tools" "$work/tests"
+          cp tools/verify_guest_llvm_abi.py "$work/tools/"
+          cp tests/test_guest_llvm_abi.py tests/linked_guest_host_stub.c "$work/tests/"
+          python3 - "$work/tools/verify_guest_llvm_abi.py" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1])
+          source=p.read_text()
+          old='if len(args) != EXPORT_ARITY[name] or any('
+          assert source.count(old)==1, 'verifier mutation anchor drift'
+          p.write_text(source.replace(
+              old, 'if False and len(args) != EXPORT_ARITY[name] or any('))
+          PY
+          status=0
+          python3 -m unittest discover -s "$work/tests" -p test_guest_llvm_abi.py -v \
+            >"$work/mutant.log" 2>&1 || status=$?
+          if test "$status" -eq 0; then
+            echo 'ATTOXP_LLVM_ABI_ARITY_SOURCE_MUTANT_SURVIVED' >&2
+            exit 1
+          fi
+          grep -F 'FAIL: test_incorrect_parameter_arity' "$work/mutant.log"
+          echo 'ATTOXP_REAL_LLVM_ABI_ARITY_SOURCE_MUTATION_KILLED=PASS'
+          echo 'COMPILER_GENERATED_ATTO_IR=NOT_EXECUTED'
       - name: Compile production native runtime and C stub through exact guest ABI
         shell: bash
         run: |
