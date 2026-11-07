@@ -16,6 +16,9 @@ enum { HANDLE_KIND_SCENE = 1 };
 #define QUEUE_CAPACITY 64u
 /* Max outstanding independent schedule claims per scene. */
 #define MAX_DISPATCH_CLAIMS 128u
+/* Global process registry is bounded and recycled using a process-wide
+ * monotonic generation. A historical value is never revived by slot reuse. */
+#define VALUE_REGISTRY_SLOTS 256u
 /* Stops a guest from spending unbounded time building one view. */
 #define MAX_TEXT_BYTES AXP_UI_MAX_TEXT_BYTES
 
@@ -38,6 +41,7 @@ struct axp_app {
   axp_guest_v1 guest;
   axp_adapter_v1 adapter;
   void (*post_drain_ticket)(void *ctx, axp_dispatch_ticket *ticket);
+  axp_ui_result (*post_drain_value)(void *ctx, axp_dispatch_value_v3 token);
   uint32_t dispatch_claims; /* under queue_mu */
   int destroy_requested; /* under queue_mu */
   axp_handle_table table;
@@ -367,14 +371,18 @@ axp_ui_result axp_app_create(const axp_guest_v1 *guest, const axp_adapter_v1 *ad
   *out = NULL;
   if (!guest || !adapter ||
       (adapter->struct_size != sizeof *adapter &&
-       adapter->struct_size != sizeof(axp_adapter_v2)) ||
+       adapter->struct_size != sizeof(axp_adapter_v2) &&
+       adapter->struct_size != sizeof(axp_adapter_v3)) ||
       adapter->reserved_zero != 0)
     return AXP_UI_BAD_ARGUMENT;
   /* A v2 is explicitly opt-in. Never inspect the tail of a v1 adapter. */
   const int is_v2 = adapter->struct_size == sizeof(axp_adapter_v2);
+  const int is_v3 = adapter->struct_size == sizeof(axp_adapter_v3);
   const axp_adapter_v2 *v2 = is_v2 ? (const axp_adapter_v2 *)adapter : NULL;
+  const axp_adapter_v3 *v3 = is_v3 ? (const axp_adapter_v3 *)adapter : NULL;
   if ((is_v2 && !v2->post_drain_ticket) ||
-      (!is_v2 && !adapter->post_drain) ||
+      (is_v3 && !v3->post_drain_value) ||
+      (!is_v2 && !is_v3 && !adapter->post_drain) ||
       !adapter->is_ui_thread || !adapter->create_node ||
       !adapter->set_text || !adapter->remove_node)
     return AXP_UI_BAD_ARGUMENT;
@@ -389,6 +397,7 @@ axp_ui_result axp_app_create(const axp_guest_v1 *guest, const axp_adapter_v1 *ad
   a->guest = *guest;
   a->adapter = *adapter;
   a->post_drain_ticket = is_v2 ? v2->post_drain_ticket : NULL;
+  a->post_drain_value = is_v3 ? v3->post_drain_value : NULL;
   a->trace = 14695981039346656037ull;
   a->principal.actor = 1;
   uint64_t scene_hi, scene_lo;
@@ -430,7 +439,79 @@ axp_ui_result axp_app_start(axp_app *a) {
   return result;
 }
 
+typedef struct axp_value_entry {
+  axp_dispatch_value_v3 value;
+  axp_app *app;
+  uint64_t sequence;
+  unsigned state; /* 0=vacant/reusable, 1=pending, 2=claimed */
+} axp_value_entry;
+static axp_mutex value_registry_mu = AXP_MUTEX_STATIC_INIT;
+static axp_value_entry value_registry[VALUE_REGISTRY_SLOTS];
+static uint64_t value_next_generation;
+
+static int value_same(axp_dispatch_value_v3 l, axp_dispatch_value_v3 r) {
+  return l.generation != 0 && l.generation == r.generation &&
+         l.nonce_hi == r.nonce_hi && l.nonce_lo == r.nonce_lo;
+}
+static axp_value_entry *value_find(axp_dispatch_value_v3 token) {
+  for (uint32_t i = 0; i < VALUE_REGISTRY_SLOTS; ++i) {
+    axp_value_entry *e = &value_registry[i];
+    if (e->state != 0 && value_same(token, e->value)) return e;
+  }
+  return NULL;
+}
+
+/* Lock order on admission: value_registry_mu -> app.queue_mu; every other
+ * operation releases value_registry_mu before touching app.queue_mu.
+ * Never call a guest or adapter while either mutex is held. */
+static axp_ui_result app_press_value(axp_app *a, axp_ui_handle_v1 token) {
+  axp_mutex_lock(&value_registry_mu);
+  axp_value_entry *entry = NULL;
+  for (uint32_t i = 0; i < VALUE_REGISTRY_SLOTS; ++i) {
+    if (!value_registry[i].state) { entry = &value_registry[i]; break; }
+  }
+  axp_mutex_lock(&a->queue_mu);
+  axp_ui_result result = AXP_UI_QUEUED;
+  if (a->closed || a->destroy_requested) result = AXP_UI_CLOSED_SCENE;
+  else if (a->quarantined) result = AXP_UI_QUARANTINED;
+  else if (find_press_token(a, from_ui(token)) == 0) result = AXP_UI_STALE;
+  else if (!entry || a->queue_count == QUEUE_CAPACITY ||
+           a->dispatch_claims == MAX_DISPATCH_CLAIMS ||
+           a->next_dispatch_sequence == UINT64_MAX ||
+           value_next_generation == UINT64_MAX) result = AXP_UI_QUOTA;
+  axp_dispatch_value_v3 value = {0};
+  if (result == AXP_UI_QUEUED) {
+    if (!random_u64(&value.nonce_hi) || !random_u64(&value.nonce_lo))
+      result = AXP_UI_QUOTA;
+  }
+  if (result == AXP_UI_QUEUED) {
+    value.generation = ++value_next_generation;
+    const uint64_t sequence = ++a->next_dispatch_sequence;
+    const uint32_t slot = (a->queue_head + a->queue_count) % QUEUE_CAPACITY;
+    a->queue[slot] = from_ui(token);
+    a->queue_dispatch_sequences[slot] = sequence;
+    ++a->queue_count;
+    ++a->dispatch_claims; /* strong claim before any posted callback */
+    entry->value = value;
+    entry->sequence = sequence;
+    entry->app = a;
+    entry->state = 1; /* publish authenticated ticket atomically */
+  }
+  axp_mutex_unlock(&a->queue_mu);
+  axp_mutex_unlock(&value_registry_mu);
+  if (result == AXP_UI_QUEUED) {
+    const axp_ui_result posted = a->post_drain_value(a->adapter.ctx, value);
+    if (posted != AXP_UI_OK) {
+      /* A rejecting scheduler MUST NOT leak the queue event or the pin. */
+      (void)axp_dispatch_value_cancel(value);
+      return posted;
+    }
+  }
+  return result;
+}
+
 axp_ui_result axp_app_press(axp_app *a, axp_ui_handle_v1 token) {
+  if (a && a->post_drain_value) return app_press_value(a, token);
   if (!a) return AXP_UI_BAD_ARGUMENT;
   /* v2 has one heap-owned claim per successful post. Allocate BEFORE
    * queue_mu and before publishing an event so OOM cannot leave a ghost
@@ -508,14 +589,17 @@ static void app_reclaim(axp_app *a) {
 
 /* Ticket owner must settle/cancel exactly once, after its scheduler is done
  * using it. No mutex is held while invoking native callbacks or guest code. */
-static void release_dispatch_claim(axp_dispatch_ticket *ticket) {
-  axp_app *a = ticket->app;
+static void release_app_claim(axp_app *a) {
   axp_mutex_lock(&a->queue_mu);
   --a->dispatch_claims;
   const int reclaim = a->destroy_requested && a->dispatch_claims == 0;
   axp_mutex_unlock(&a->queue_mu);
-  free(ticket);
   if (reclaim) app_reclaim(a);
+}
+static void release_dispatch_claim(axp_dispatch_ticket *ticket) {
+  axp_app *a = ticket->app;
+  free(ticket);
+  release_app_claim(a);
 }
 
 axp_ui_result axp_dispatch_settle(axp_dispatch_ticket *ticket) {
@@ -561,6 +645,92 @@ void axp_dispatch_cancel(axp_dispatch_ticket *ticket) {
   release_dispatch_claim(ticket);
 }
 
+/* A terminal operation reserves registry ownership BEFORE touching app
+ * memory. A competing operation sees state=2 and gets STALE; after release,
+ * any replay sees missing key or a new generation and gets STALE. */
+static axp_ui_result value_claim(axp_dispatch_value_v3 token,
+                                 axp_app **app, uint64_t *sequence) {
+  axp_mutex_lock(&value_registry_mu);
+  axp_value_entry *e = value_find(token);
+  if (!e || e->state != 1) {
+    axp_mutex_unlock(&value_registry_mu);
+    return AXP_UI_STALE;
+  }
+  e->state = 2;
+  *app = e->app;
+  *sequence = e->sequence;
+  axp_mutex_unlock(&value_registry_mu);
+  return AXP_UI_OK;
+}
+
+static void value_restore(axp_dispatch_value_v3 token) {
+  axp_mutex_lock(&value_registry_mu);
+  axp_value_entry *e = value_find(token);
+  if (e && e->state == 2) e->state = 1;
+  axp_mutex_unlock(&value_registry_mu);
+}
+static void value_retire(axp_dispatch_value_v3 token, axp_app *a) {
+  axp_mutex_lock(&value_registry_mu);
+  axp_value_entry *e = value_find(token);
+  /* Only the winner of value_claim is allowed to retire this entry. */
+  if (e && e->state == 2 && e->app == a) {
+    e->state = 0;
+    e->app = NULL;
+    e->sequence = 0;
+  }
+  axp_mutex_unlock(&value_registry_mu);
+  release_app_claim(a); /* keep app alive through final user callback */
+}
+
+axp_ui_result axp_dispatch_value_cancel(axp_dispatch_value_v3 token) {
+  axp_app *a = NULL; uint64_t sequence = 0;
+  axp_ui_result admitted = value_claim(token, &a, &sequence);
+  if (admitted != AXP_UI_OK) return admitted;
+  axp_mutex_lock(&a->queue_mu);
+  (void)queue_take_dispatch(a, sequence, NULL);
+  axp_mutex_unlock(&a->queue_mu);
+  value_retire(token, a);
+  return AXP_UI_OK;
+}
+
+axp_ui_result axp_dispatch_value_settle(axp_dispatch_value_v3 token) {
+  axp_app *a = NULL; uint64_t sequence = 0;
+  axp_ui_result admitted = value_claim(token, &a, &sequence);
+  if (admitted != AXP_UI_OK) return admitted;
+  if (!a->adapter.is_ui_thread(a->adapter.ctx)) {
+    value_restore(token);
+    return AXP_UI_WRONG_THREAD;
+  }
+  if (a->starting || a->committing || a->draining) {
+    value_restore(token);
+    return AXP_UI_REENTRANT;
+  }
+  a->draining = 1;
+  axp_mutex_lock(&a->queue_mu);
+  const int closed = a->closed || a->destroy_requested;
+  const int quarantined = a->quarantined;
+  axp_handle pressed = {0};
+  const int found = !closed && !quarantined &&
+      queue_take_dispatch(a, sequence, &pressed);
+  const uint32_t id = found ? find_press_token(a, pressed) : 0;
+  axp_mutex_unlock(&a->queue_mu);
+  axp_ui_result result = AXP_UI_OK;
+  if (closed) result = AXP_UI_CLOSED_SCENE;
+  else if (quarantined) result = AXP_UI_QUARANTINED;
+  else if (!found) result = AXP_UI_STALE;
+  else if (id == 0) ++a->stale_presses;
+  else {
+    const int64_t action = a->tree.nodes[id].action;
+    if (action != 0) {
+      a->state = a->guest.update(a->state, action);
+      result = render(a);
+    }
+  }
+  a->draining = 0;
+  value_retire(token, a);
+  return result;
+}
+
 uint32_t axp_app_pending_dispatches(axp_app *a) {
   if (!a) return 0;
   axp_mutex_lock(&a->queue_mu);
@@ -574,7 +744,7 @@ axp_ui_result axp_app_drain(axp_app *a) {
   if (!a->adapter.is_ui_thread(a->adapter.ctx)) return AXP_UI_WRONG_THREAD;
   /* v2 settlement is per-ticket; a bulk drain could execute events whose
    * owners later cancel, violating cancellation semantics. */
-  if (a->post_drain_ticket) return AXP_UI_UNSUPPORTED;
+  if (a->post_drain_ticket || a->post_drain_value) return AXP_UI_UNSUPPORTED;
   if (a->starting || a->committing || a->draining) return AXP_UI_REENTRANT;
   a->draining = 1;
   axp_ui_result result = AXP_UI_OK;

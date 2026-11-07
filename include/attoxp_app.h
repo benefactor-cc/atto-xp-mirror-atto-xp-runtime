@@ -12,7 +12,8 @@
  * axp_app_pending_dispatches runs on the UI thread. Adapters must not call
  * back into the app except axp_app_press, or consume v2 dispatch tickets by
  * settle/cancel. Producer threads must be stopped and joined before destroy.
- * Legacy v1 post_drain(raw app*) remains caller-quiescence-only; prefer v2. */
+ * Legacy v1 post_drain(raw app*) remains caller-quiescence-only; prefer
+ * v3 for retry-safe and duplicate-safe value-ticket callbacks. */
 #include <stddef.h>
 #include <stdint.h>
 #include "attoxp_guest_abi_v1.h"
@@ -56,6 +57,28 @@ typedef struct axp_adapter_v2 {
   void (*post_drain_ticket)(void *ctx, axp_dispatch_ticket *ticket);
 } axp_adapter_v2;
 
+/* Process-owned, generation-fenced value ticket. No native address or app
+ * pointer is exposed to scheduler queues. Never interpret these numbers as
+ * pointers, and reject an all-zero token. */
+typedef struct axp_dispatch_value_v3 {
+  uint64_t nonce_hi, nonce_lo, generation;
+} axp_dispatch_value_v3;
+
+typedef struct axp_adapter_v3 {
+  axp_adapter_v2 base; /* full v1/v2 ABI prefix remains byte-for-byte */
+  /* Must acknowledge ownership with AXP_UI_OK; a non-OK result causes
+   * automatic event withdrawal and claim retirement. */
+  axp_ui_result (*post_drain_value)(void *ctx, axp_dispatch_value_v3 token);
+} axp_adapter_v3;
+
+/* Exactly one caller may win a terminal transition on any v3 token.
+ * SUCCESS consumes the token; all subsequent uses return AXP_UI_STALE,
+ * including after the native app allocation has been reclaimed. No v3
+ * operation dereferences a pointer supplied by a scheduler callback.
+ * WRONG_THREAD/REENTRANT from settle leave the token pending for retry. */
+axp_ui_result axp_dispatch_value_settle(axp_dispatch_value_v3 token);
+axp_ui_result axp_dispatch_value_cancel(axp_dispatch_value_v3 token);
+
 /* Called by an owned asynchronous ticket on the UI thread. Consumes
  * exactly its own queued event; it NEVER drains another callback's event.
  * CLOSED_SCENE/QUARANTINED also consume the ticket without running guest code.
@@ -88,7 +111,7 @@ axp_ui_result axp_app_submit(axp_app *app, const axp_ui_batch_v1 *batch);
 axp_ui_result axp_app_close(axp_app *app);
 /* v1: only after close, after the adapter has independently stopped and
  * joined every posted raw-pointer callback and producer thread.
- * v2: only after close and producer-thread quiescence. Relinquishes the
+ * v2/v3: only after close and producer-thread quiescence. Relinquishes the
  * owner's app reference immediately; if dispatch tickets still exist, the
  * allocation is reclaimed automatically by the final ticket settlement.
  * Do NOT use app after this call, even if outstanding tickets remain. */

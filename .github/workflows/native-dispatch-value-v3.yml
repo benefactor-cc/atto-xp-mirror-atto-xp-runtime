@@ -1,0 +1,264 @@
+name: AttoXP production native v3 value-ticket security
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  value-ticket-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Bind exact source head/tree and vendor hashes
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          printf 'HEAD=%s\nTREE=%s\nRUN=%s\nATTEMPT=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          (cd vendor/attoxp && sha256sum -c SHA256SUMS)
+          clang --version
+      - name: Build and run real native C value-ticket adversarial suite under ASan and UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o .build/value_v3_native
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            .build/value_v3_native | tee .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_FORGED_DUPLICATE_AND_FREED_SCENE_VALUES_REJECTED=PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_SAME_VALUE_COMPETING_TERMINAL_OPERATIONS=80_PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_GLOBAL_QUOTA_AND_NO_ABA=PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_GENERATION_REUSE_CHURN=600_PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_DISTINCT_ACTION_SELECTION_128_PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_REJECTED_SCHEDULER_AUTO_CANCEL=PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_POST_DESTROY_SETTLE_CLOSED_ONCE=PASS' .build/value-v3-receipt.log
+          grep -Fx 'ATTOXP_V3_SCALAR_GUEST=HOST_C_ONLY' .build/value-v3-receipt.log
+      - name: Kill actual native value-registry nonce-authentication deletion mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/native"
+          ln -s "$PWD/include" "$work/include"
+          cp native/attoxp_app.c "$work/native/attoxp_app.c"
+          python3 - "$work/native/attoxp_app.c" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); source=p.read_text()
+          original='l.nonce_hi == r.nonce_hi && l.nonce_lo == r.nonce_lo'
+          assert source.count(original)==1
+          p.write_text(source.replace(original,'l.generation == r.generation'))
+          PY
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c "$work/native/attoxp_app.c" \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o "$work/mutant"
+          status=0
+          "$work/mutant" >"$work/out" 2>&1 || status=$?
+          if test "$status" -eq 0; then echo 'ATTOXP_V3_NONCE_MUTANT_SURVIVED' >&2; exit 1; fi
+          grep -F 'Assertion' "$work/out"
+          echo 'ATTOXP_V3_NONCE_AUTH_MUTATION_KILLED=PASS'
+      - name: Kill actual native claimed-value exclusivity mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/native"
+          ln -s "$PWD/include" "$work/include"
+          cp native/attoxp_app.c "$work/native/attoxp_app.c"
+          python3 - "$work/native/attoxp_app.c" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); source=p.read_text()
+          original='  e->state = 2;\n  *app = e->app;'
+          assert source.count(original)==1
+          p.write_text(source.replace(original,'  e->state = 1;\n  *app = e->app;'))
+          PY
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c "$work/native/attoxp_app.c" \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o "$work/mutant"
+          status=0
+          "$work/mutant" >"$work/out" 2>&1 || status=$?
+          if test "$status" -eq 0; then echo 'ATTOXP_V3_CLAIM_MUTANT_SURVIVED' >&2; exit 1; fi
+          grep -F 'Assertion' "$work/out"
+          echo 'ATTOXP_V3_CLAIM_EXCLUSIVITY_MUTATION_KILLED=PASS'
+      - name: Kill actual native registry retirement omission mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/native"
+          ln -s "$PWD/include" "$work/include"
+          cp native/attoxp_app.c "$work/native/attoxp_app.c"
+          python3 - "$work/native/attoxp_app.c" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); source=p.read_text()
+          original='    e->state = 0;\n    e->app = NULL;'
+          assert source.count(original)==1
+          p.write_text(source.replace(original,'    e->state = 2;\n    e->app = NULL;'))
+          PY
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c "$work/native/attoxp_app.c" \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o "$work/mutant"
+          status=0
+          "$work/mutant" >"$work/out" 2>&1 || status=$?
+          if test "$status" -eq 0; then echo 'ATTOXP_V3_RETIRE_MUTANT_SURVIVED' >&2; exit 1; fi
+          grep -F 'Assertion' "$work/out"
+          echo 'ATTOXP_V3_RETIRE_MUTATION_KILLED=PASS'
+      - name: Kill native v3 scheduler rollback omission
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/native"
+          ln -s "$PWD/include" "$work/include"
+          cp native/attoxp_app.c "$work/native/attoxp_app.c"
+          python3 - "$work/native/attoxp_app.c" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); source=p.read_text()
+          original="      (void)axp_dispatch_value_cancel(value);"
+          changed="      (void)0;"
+          assert source.count(original)==1, "mutation source anchor drift"
+          p.write_text(source.replace(original,changed))
+          PY
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c "$work/native/attoxp_app.c" \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o "$work/mutant"
+          status=0
+          "$work/mutant" >"$work/out" 2>&1 || status=$?
+          if test "$status" -eq 0; then echo 'ATTOXP_V3_SCHEDULER_REJECTION_SOURCE_MUTATION_SURVIVED' >&2; exit 1; fi
+          grep -F 'Assertion' "$work/out"
+          echo 'ATTOXP_V3_SCHEDULER_REJECTION_SOURCE_MUTATION_KILLED=PASS'
+
+      - name: Kill v3 wrong-UI-thread claim restoration omission
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/native"
+          ln -s "$PWD/include" "$work/include"
+          cp native/attoxp_app.c "$work/native/attoxp_app.c"
+          python3 - "$work/native/attoxp_app.c" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); source=p.read_text()
+          original="if (e && e->state == 2) e->state = 1;"
+          changed="if (e && e->state == 2) e->state = 2;"
+          assert source.count(original)==1, "mutation source anchor drift"
+          p.write_text(source.replace(original,changed))
+          PY
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c "$work/native/attoxp_app.c" \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o "$work/mutant"
+          status=0
+          "$work/mutant" >"$work/out" 2>&1 || status=$?
+          if test "$status" -eq 0; then echo 'ATTOXP_V3_WRONG_THREAD_RESTORE_MUTATION_SURVIVED' >&2; exit 1; fi
+          grep -F 'Assertion' "$work/out"
+          echo 'ATTOXP_V3_WRONG_THREAD_RESTORE_MUTATION_KILLED=PASS'
+
+      - name: Kill native v3 wrong-action queue-head substitution
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/native"
+          ln -s "$PWD/include" "$work/include"
+          cp native/attoxp_app.c "$work/native/attoxp_app.c"
+          python3 - "$work/native/attoxp_app.c" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); source=p.read_text()
+          original="queue_take_dispatch(a, sequence, &pressed);"
+          changed="queue_take_dispatch(a, a->queue_dispatch_sequences[a->queue_head], &pressed);"
+          assert source.count(original)==1, "mutation source anchor drift"
+          p.write_text(source.replace(original,changed))
+          PY
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c "$work/native/attoxp_app.c" \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o "$work/mutant"
+          status=0
+          "$work/mutant" >"$work/out" 2>&1 || status=$?
+          if test "$status" -eq 0; then echo 'ATTOXP_V3_MIXED_ACTION_SELECTION_MUTATION_SURVIVED' >&2; exit 1; fi
+          grep -F 'Assertion' "$work/out"
+          echo 'ATTOXP_V3_MIXED_ACTION_SELECTION_MUTATION_KILLED=PASS'
+
+      - name: Kill native global registry quota bypass
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/native"
+          ln -s "$PWD/include" "$work/include"
+          cp native/attoxp_app.c "$work/native/attoxp_app.c"
+          python3 - "$work/native/attoxp_app.c" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); source=p.read_text()
+          original="#define VALUE_REGISTRY_SLOTS 256u"
+          changed="#define VALUE_REGISTRY_SLOTS 257u"
+          assert source.count(original)==1, "mutation source anchor drift"
+          p.write_text(source.replace(original,changed))
+          PY
+          clang -std=c11 -O0 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -pthread -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c "$work/native/attoxp_app.c" \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o "$work/mutant"
+          status=0
+          "$work/mutant" >"$work/out" 2>&1 || status=$?
+          if test "$status" -eq 0; then echo 'ATTOXP_V3_GLOBAL_QUOTA_MUTATION_SURVIVED' >&2; exit 1; fi
+          grep -F 'Assertion' "$work/out"
+          echo 'ATTOXP_V3_GLOBAL_QUOTA_MUTATION_KILLED=PASS'
+      - name: Verify exact source HEAD and tracked bytes unchanged
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          echo 'EVIDENCE_CLASS=NATIVE_HOST_C_V3_ONLY'
