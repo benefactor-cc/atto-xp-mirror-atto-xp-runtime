@@ -58,6 +58,8 @@ jobs:
             .build/attoxp_v3_entropy_tsan | tee .build/attoxp-v3-entropy-tsan.log
           grep -Fx 'ATTOXP_V3_ENTROPY_OUTSIDE_GLOBAL_AND_SCENE_MUTEX=PASS' \
             .build/attoxp-v3-entropy-tsan.log
+          grep -Fx 'ATTOXP_V3_FINAL_CLOSE_RECHECK_DURING_ENTROPY=PASS' \
+            .build/attoxp-v3-entropy-tsan.log
       - name: Verify no tracked-source changes
         shell: bash
         env:

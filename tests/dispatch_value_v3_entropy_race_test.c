@@ -64,7 +64,7 @@ static void *press_with_entropy_gate(void *ctx) {
   }
   return NULL;
 }
-static void test_entropy_no_global_mutex_held(void) {
+static void test_entropy_no_global_mutex_held(int close_target_during_entropy) {
   memset(&gate,0,sizeof gate);
   assert(pthread_mutex_init(&gate.mu,NULL)==0);
   assert(pthread_cond_init(&gate.cv,NULL)==0);
@@ -102,6 +102,12 @@ static void test_entropy_no_global_mutex_held(void) {
     assert(rc==0);
   }
   const int independently_admitted=gate.other_done;
+  assert(pthread_mutex_unlock(&gate.mu)==0);
+  /* With the first producer blocked in OS entropy, closing its scene must
+   * win the final native admission check after entropy returns. */
+  if (close_target_during_entropy)
+    assert(axp_app_close(app_a)==AXP_UI_OK);
+  assert(pthread_mutex_lock(&gate.mu)==0);
   gate.release=1;
   assert(pthread_cond_broadcast(&gate.cv)==0);
   assert(pthread_mutex_unlock(&gate.mu)==0);
@@ -109,23 +115,35 @@ static void test_entropy_no_global_mutex_held(void) {
   assert(pthread_join(independent,NULL)==0);
   assert(independently_admitted &&
          "global registry lock held through slow external entropy provider");
-  assert(first.result==AXP_UI_QUEUED && other.result==AXP_UI_QUEUED);
-  assert(axp_app_pending_dispatches(app_a)==1);
+  assert(first.result==(close_target_during_entropy ?
+                        AXP_UI_CLOSED_SCENE : AXP_UI_QUEUED));
+  assert(other.result==AXP_UI_QUEUED);
+  assert(axp_app_pending_dispatches(app_a)==
+         (close_target_during_entropy ? 0u : 1u));
   assert(axp_app_pending_dispatches(app_b)==1);
-  assert(axp_dispatch_value_cancel(a.latest)==AXP_UI_OK);
+  if (close_target_during_entropy) {
+    assert(a.native.posted==0);
+  } else {
+    assert(axp_dispatch_value_cancel(a.latest)==AXP_UI_OK);
+  }
   assert(axp_dispatch_value_cancel(b.latest)==AXP_UI_OK);
   assert(axp_app_pending_events(app_a)==0 &&
          axp_app_pending_events(app_b)==0);
-  assert(axp_app_close(app_a)==AXP_UI_OK);
+  if (!close_target_during_entropy)
+    assert(axp_app_close(app_a)==AXP_UI_OK);
   assert(axp_app_close(app_b)==AXP_UI_OK);
   axp_app_destroy(app_a);axp_app_destroy(app_b);
   drop_host(&a.native);drop_host(&b.native);
   assert(pthread_cond_destroy(&gate.cv)==0);
   assert(pthread_mutex_destroy(&gate.mu)==0);
-  puts("ATTOXP_V3_ENTROPY_OUTSIDE_GLOBAL_AND_SCENE_MUTEX=PASS");
+  if (close_target_during_entropy)
+    puts("ATTOXP_V3_FINAL_CLOSE_RECHECK_DURING_ENTROPY=PASS");
+  else
+    puts("ATTOXP_V3_ENTROPY_OUTSIDE_GLOBAL_AND_SCENE_MUTEX=PASS");
 }
 int main(void) {
-  test_entropy_no_global_mutex_held();
+  test_entropy_no_global_mutex_held(0);
+  test_entropy_no_global_mutex_held(1);
   puts("ATTOXP_V3_ENTROPY_SCHEDULER_EVIDENCE=HOST_NATIVE_C_ONLY");
   return 0;
 }

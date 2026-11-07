@@ -106,12 +106,14 @@ jobs:
             .build/attoxp_v3_entropy_race | tee .build/attoxp-v3-entropy.log
           grep -Fx 'ATTOXP_V3_ENTROPY_OUTSIDE_GLOBAL_AND_SCENE_MUTEX=PASS' \
             .build/attoxp-v3-entropy.log
-      - name: Prove seven production-source mutations killed by running native assertions
+          grep -Fx 'ATTOXP_V3_FINAL_CLOSE_RECHECK_DURING_ENTROPY=PASS' \
+            .build/attoxp-v3-entropy.log
+      - name: Prove eight production-source mutations killed by running native assertions
         shell: bash
         run: |
           set -euo pipefail
           bash scripts/verify_v3_fifo_mutations.sh | tee .build/attoxp-v3-fifo-mutations.log
-          grep -Fx 'ATTOXP_V3_FIFO_SEVEN_REAL_SOURCE_MUTATIONS=PASS' \
+          grep -Fx 'ATTOXP_V3_FIFO_EIGHT_REAL_SOURCE_MUTATIONS=PASS' \
             .build/attoxp-v3-fifo-mutations.log
       - name: Reject modified tracked source and record evidence ceiling
         shell: bash

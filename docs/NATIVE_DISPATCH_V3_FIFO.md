@@ -88,3 +88,15 @@ Remaining risk: V3 uses a bounded process-global registry mutex and captures
 native callback context. Producers holding a raw app pointer must be joined
 before destroy, and real OS toolkit scheduler/context lifetime integration
 is needed before claiming system-wide quiescence.
+
+## Final revalidation against scene closure during entropy retrieval
+
+The entropy-fault fixture also closes scene A while its producer is blocked
+outside both native locks in getentropy. When the producer resumes, the final
+queue-locked admission check must return `AXP_UI_CLOSED_SCENE`, create no
+callback value, and leave dispatch claims at zero. Independent scene B must
+still have been admitted before the slow entropy operation resumes. This
+requires BOTH lock-free entropy generation and authoritative revalidation
+after it. A separate production-C mutation removes the final closed-scene
+check and must fail the executable assertion. The native workflow therefore
+requires **eight** additional FIFO/shutdown production-source mutations.

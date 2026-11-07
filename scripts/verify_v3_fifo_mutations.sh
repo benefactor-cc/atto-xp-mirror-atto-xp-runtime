@@ -8,19 +8,31 @@ export LC_ALL=C
 
 mutate_and_execute() {
   local label="$1" selector="$2" original="$3" replacement="$4"
+  local expected_matches="${5:-1}"
   local work
   work="$(mktemp -d)"
   mkdir -p "$work/native" "$work/tests"
   ln -s "$ROOT/include" "$work/include"
   cp native/attoxp_app.c "$work/native/attoxp_app.c"
-  python3 - "$work/native/attoxp_app.c" "$original" "$replacement" <<'PY'
+  python3 - "$work/native/attoxp_app.c" "$original" "$replacement" "$expected_matches" <<'PY'
 from pathlib import Path
 import sys
 p=Path(sys.argv[1])
-old,new=sys.argv[2:]
+old,new=sys.argv[2:4]
+expected=int(sys.argv[4])
 source=p.read_text()
-assert source.count(old)==1, f"exact production mutation anchor drift: {old!r}"
-p.write_text(source.replace(old,new))
+if expected == 2 and old == 'a->next_dispatch_sequence == UINT64_MAX':
+    # This guard also occurs in the v2 code. Mutate ONLY both v3
+    # admission checks; leave the older adapter's source unchanged.
+    begin=source.index('static axp_ui_result app_press_value(')
+    end=source.index('axp_ui_result axp_app_press(', begin)
+    segment=source[begin:end]
+    assert segment.count(old)==2, 'v3 preflight/final exhaustion guard drift'
+    source=source[:begin]+segment.replace(old,new)+source[end:]
+else:
+    assert source.count(old)==expected, f"exact production mutation anchor drift: {old!r}"
+    source=source.replace(old,new)
+p.write_text(source)
 PY
 
   local -a sources=(
@@ -95,10 +107,8 @@ mutate_and_execute V3_GLOBAL_GENERATION_WRAP generation \
   'value_next_generation == (UINT64_MAX - 1u)'
 
 mutate_and_execute V3_SCENE_SEQUENCE_WRAP generation \
-  'a->next_dispatch_sequence == UINT64_MAX ||
-           value_next_generation == UINT64_MAX' \
-  'a->next_dispatch_sequence == (UINT64_MAX - 1u) ||
-           value_next_generation == UINT64_MAX'
+  'a->next_dispatch_sequence == UINT64_MAX' \
+  'a->next_dispatch_sequence == (UINT64_MAX - 1u)' 2
 
 mutate_and_execute V3_ENTROPY_GLOBAL_LOCK entropy \
   
@@ -106,4 +116,8 @@ mutate_and_execute V3_ENTROPY_GLOBAL_LOCK entropy \
   
   axp_mutex_lock(&value_registry_mu);\n  if (!random_u64(&value.nonce_hi) || !random_u64(&value.nonce_lo)) {\n    axp_mutex_unlock(&value_registry_mu);\n    return AXP_UI_QUOTA;\n  }'
 
-echo 'ATTOXP_V3_FIFO_SEVEN_REAL_SOURCE_MUTATIONS=PASS'
+mutate_and_execute V3_FINAL_CLOSE_RECHECK entropy \
+  'if (a->closed || a->destroy_requested) result = AXP_UI_CLOSED_SCENE;' \
+  'if (0 && (a->closed || a->destroy_requested)) result = AXP_UI_CLOSED_SCENE;'
+
+echo 'ATTOXP_V3_FIFO_EIGHT_REAL_SOURCE_MUTATIONS=PASS'
