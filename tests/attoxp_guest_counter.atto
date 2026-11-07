@@ -1,0 +1,46 @@
+// Canonical AttoXP guest ABI v1 self-contained counter. All exports are
+// scalar: no host pointers, closures, actor authority or native views.
+// Used ONLY when compiled by an independently approved official compiler.
+pub fnc axp_guest_abi_major(): int { return 1; }
+pub fnc axp_guest_abi_minor(): int { return 0; }
+pub fnc axp_guest_init(): int { return 0; }
+
+pub fnc axp_guest_update(int state, int action): int {
+  if (action == 1) { return state + 1; } fi
+  return state;
+}
+pub fnc axp_guest_node_count(int state): int { return 3; }
+pub fnc axp_guest_node_kind(int state, int node): int {
+  if (node == 0) { return 1; } fi // column
+  if (node == 1) { return 3; } fi // text
+  return 4; // button
+}
+pub fnc axp_guest_node_parent(int state, int node): int {
+  if (node == 0) { return -1; } fi
+  return 0;
+}
+pub fnc axp_guest_node_action(int state, int node): int {
+  if (node == 2) { return 1; } fi
+  return 0;
+}
+pub fnc axp_guest_node_text_len(int state, int node): int {
+  if (node == 0) { return 0; } fi
+  if (node == 1) { return 3; } fi
+  return 5;
+}
+pub fnc axp_guest_node_text_byte(int state, int node, int pos): int {
+  if (node == 1) {
+    if (pos == 0) { return 110; } fi // n
+    if (pos == 1) { return 61; } fi  // =
+    if (pos == 2) { return 48 + state; } fi
+    return -1;
+  } fi
+  if (node == 2) {
+    if (pos == 0) { return 112; } fi // p
+    if (pos == 1) { return 114; } fi // r
+    if (pos == 2) { return 101; } fi // e
+    if (pos == 3) { return 115; } fi // s
+    if (pos == 4) { return 115; } fi // s
+  } fi
+  return -1;
+}

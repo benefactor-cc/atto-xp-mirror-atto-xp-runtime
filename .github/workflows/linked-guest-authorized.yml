@@ -1,0 +1,50 @@
+name: AttoXP authorized official LLVM .atto guest to native view
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  official-atto-guest:
+    # This manual workflow is intentionally NOT run by ordinary PR CI.
+    # Admins must approve an isolated runner and environment.
+    runs-on: [self-hosted, linux, x64, atto-compiler-authorized]
+    environment: atto-xp-compiler-approval
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Bind exact runtime source commit/tree
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "ATTOXP_EXPECTED_HEAD=$EXPECTED_HEAD" >> "$GITHUB_ENV"
+          echo "ATTOXP_EXPECTED_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+          printf 'RUN=%s\nATTEMPT=%s\nHEAD=%s\nTREE=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            "$EXPECTED_HEAD" "$(git rev-parse 'HEAD^{tree}')"
+      - name: Compile official .atto guest and link full production C UI runtime
+        shell: bash
+        env:
+          ATTOXP_ATTO_LLVM_COMPILER: ${{ vars.ATTOXP_ATTO_LLVM_COMPILER }}
+          ATTOXP_ATTO_LLVM_SHA256: ${{ vars.ATTOXP_ATTO_LLVM_SHA256 }}
+          ATTOXP_CLANG: ${{ vars.ATTOXP_CLANG }}
+          ATTOXP_CLANG_SHA256: ${{ vars.ATTOXP_CLANG_SHA256 }}
+        run: |
+          set -euo pipefail
+          bash scripts/verify_official_ui_guest.sh | tee "$RUNNER_TEMP/attoxp-official-ui-guest.txt"
+          grep -F 'ATTOXP_OFFICIAL_LLVM_GUEST_TO_NATIVE_HOST_VIEW=PASS' \
+            "$RUNNER_TEMP/attoxp-official-ui-guest.txt"
+          grep -Fx 'NATIVE_PLATFORM_UI=NOT_EXECUTED' \
+            "$RUNNER_TEMP/attoxp-official-ui-guest.txt"
+      - name: Upload non-promoting source/binary candidate receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 pinned
+        with:
+          name: attoxp-official-ui-guest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/attoxp-official-ui-guest.txt
+          if-no-files-found: ignore
