@@ -9,6 +9,9 @@ Examples:
 The trusted operator must supply the manifest SHA-256 out of band. A manifest
 copied from the untrusted carrier without a trusted hash proves nothing.
 Verification covers the listed files only, not CI execution, releases, or devices.
+Descriptor-relative no-symlink file reads require POSIX openat-style support;
+unsupported platforms fail closed. A hostile process may still mutate files after
+verification, so the test/build step must use an immutable tree or repeat checks.
 """
 import argparse
 import hashlib
@@ -65,7 +68,9 @@ def object_format(root):
 
 def export_manifest(root, paths):
     source = tracked_files(root)
-    names = sorted(set(paths)) if paths else sorted(source)
+    if len(paths) != len(set(paths)):
+        fail("duplicate --path selection")
+    names = sorted(paths) if paths else sorted(source)
     if not names:
         fail("no tracked files to export")
     for name in names:
@@ -75,21 +80,63 @@ def export_manifest(root, paths):
     return {"version": 1, "object_format": object_format(root), "files": [source[p] for p in names]}
 
 
+def open_regular_no_follow(root, rel):
+    """Open a regular file without traversing symlinks in any component.
+
+    POSIX uses descriptor-relative O_NOFOLLOW/O_DIRECTORY at every level;
+    unsupported platforms fail closed rather than claiming race-safe reads.
+    """
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        fail("atomic no-symlink admission unsupported on this OS")
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW
+    if hasattr(os, "O_CLOEXEC"):
+        directory_flags |= os.O_CLOEXEC
+        file_flags |= os.O_CLOEXEC
+    fd = os.open(root, directory_flags)
+    try:
+        parts = rel.split("/")
+        for component in parts[:-1]:
+            following = os.open(component, directory_flags, dir_fd=fd)
+            os.close(fd)
+            fd = following
+        opened = os.open(parts[-1], file_flags, dir_fd=fd)
+        try:
+            info = os.fstat(opened)
+            if not stat.S_ISREG(info.st_mode):
+                fail("not an ordinary regular file: " + rel)
+        except BaseException:
+            os.close(opened)
+            raise
+        return opened
+    finally:
+        os.close(fd)
+
+
 def disk_blob_oid(root, rel, algo):
-    path = root
-    for part in rel.split("/"):
-        path = path / part
-        info = path.lstat()
-        if stat.S_ISLNK(info.st_mode):
-            fail("symlink in working tree: " + rel)
-    if not stat.S_ISREG(info.st_mode):
-        fail("not a regular file: " + rel)
-    # No untrusted shell interpolation and no Git attributes/filter expansion.
-    # Failure to preserve exact blob bytes across checkout is fail-closed.
-    data = path.read_bytes()
-    h = hashlib.sha1() if algo == "sha1" else hashlib.sha256()
-    h.update(b"blob " + str(len(data)).encode("ascii") + b"\0" + data)
-    return h.hexdigest()
+    validate_path(rel)
+    fd = open_regular_no_follow(root, rel)
+    try:
+        before = os.fstat(fd)
+        h = hashlib.sha1() if algo == "sha1" else hashlib.sha256()
+        h.update(b"blob " + str(before.st_size).encode("ascii") + b"\0")
+        count = 0
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            count += len(chunk)
+            if count > before.st_size:
+                fail("file grew during hashing: " + rel)
+            h.update(chunk)
+        after = os.fstat(fd)
+        if (count != before.st_size or after.st_size != before.st_size or
+                after.st_mtime_ns != before.st_mtime_ns or
+                after.st_ctime_ns != before.st_ctime_ns):
+            fail("file modified during hashing: " + rel)
+        return h.hexdigest()
+    finally:
+        os.close(fd)
 
 
 def verify_manifest(root, manifest, require_all=False):
@@ -134,7 +181,8 @@ def self_test():
         git(root, "add", ".")
         git(root, "commit", "-qm", "fixture")
         doc = export_manifest(root, ["src/fixture.txt"])
-        assert verify_manifest(root, doc, require_all=True) == 1
+        if verify_manifest(root, doc, require_all=True) != 1:
+            fail("positive self-test failed")
         target.write_bytes(b"tampered\n")
         try:
             verify_manifest(root, doc)
@@ -165,6 +213,17 @@ def self_test():
             pass
         else:
             fail("symlink was not detected")
+        target.unlink()
+        (root / "outside").mkdir()
+        (root / "outside" / "fixture.txt").write_bytes(b"hello\n")
+        (root / "src").rename(root / "src-original")
+        (root / "src").symlink_to(root / "outside", target_is_directory=True)
+        try:
+            verify_manifest(root, doc)
+        except (ValueError, OSError):
+            pass
+        else:
+            fail("parent directory symlink was not detected")
     print("mirror_guard self-test PASS")
 
 
@@ -196,7 +255,14 @@ def main():
             fail("manifest SHA-256 mismatch")
     else:
         fail("verify requires trusted --expected-sha256")
-    doc = json.loads(raw)
+    def unique_keys(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                fail("duplicate JSON member: " + key)
+            obj[key] = value
+        return obj
+    doc = json.loads(raw, object_pairs_hook=unique_keys)
     print("mirror_guard PASS: %d exact tracked blob(s)" % verify_manifest(root, doc, args.require_all))
 
 
