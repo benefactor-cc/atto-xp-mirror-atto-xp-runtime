@@ -7,7 +7,7 @@ permissions:
 jobs:
   host-handle-table:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
         with:
@@ -40,6 +40,27 @@ jobs:
             exit 1
           fi
           grep -F 'Assertion' .build/mutant.log
+      - name: Compile Rust mutation driver and run its fail-closed unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          mkdir -p .build
+          rustc --edition=2021 -D warnings --test tests/native_mutations.rs -o .build/native_mutations_unit
+          .build/native_mutations_unit
+          rustc --edition=2021 -D warnings tests/native_mutations.rs -o .build/native_mutations
+      - name: Negative control - Rust runner kills native revoke-fence mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          .build/native_mutations revoke
+      - name: Negative control - Rust runner kills post_drain quiescence mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          .build/native_mutations quiescence
       - name: ASan and UBSan host reference
         run: make asan
       - name: App runtime under TSan

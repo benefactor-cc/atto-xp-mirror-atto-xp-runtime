@@ -5,21 +5,46 @@
 #include "attoxp_wire_v1.h"
 #include <assert.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <errno.h>
+#include <time.h>
 #include <stdio.h>
 #include <string.h>
 
 /* ---- recording adapter ---- */
+typedef struct post_gate {
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  int entered, release, callback_done, owner_at_destroy, destroy_returned;
+} post_gate;
 typedef struct rec_node { int live; uint32_t kind, parent; char text[1024]; axp_ui_handle_v1 token; } rec_node;
 typedef struct rec {
   rec_node nodes[AXP_UI_MAX_NODES + 1];
-  int on_ui, drains, commits, creates, removes, sets, quarantines;
+  int on_ui, commits, creates, removes, sets, quarantines;
+  atomic_int drains;
   axp_ui_result last_quarantine;
   int fail_create_at; /* nth create fails, to force a mid-commit failure */
   axp_app *reenter;
+  post_gate *block_post;
   axp_ui_result reenter_drain, reenter_close, reenter_submit;
 } rec;
 static int rec_is_ui(void *c) { return ((rec *)c)->on_ui; }
-static void rec_post(void *c, axp_app *a) { (void)a; ((rec *)c)->drains++; }
+static void rec_post(void *c, axp_app *a) {
+  (void)a;
+  rec *r = c;
+  if (r->block_post) {
+    post_gate *g = r->block_post;
+    pthread_mutex_lock(&g->mu);
+    g->entered++;
+    pthread_cond_broadcast(&g->cv);
+    while (!g->release) pthread_cond_wait(&g->cv, &g->mu);
+    g->callback_done++;
+    atomic_fetch_add_explicit(&r->drains, 1, memory_order_relaxed);
+    pthread_mutex_unlock(&g->mu);
+    return;
+  }
+  atomic_fetch_add_explicit(&r->drains, 1, memory_order_relaxed);
+}
 static axp_ui_result rec_create(void *c, uint32_t id, uint32_t kind, uint32_t parent, const char *text,
                                 const axp_ui_handle_v1 *token) {
   rec *r = c;
@@ -91,6 +116,7 @@ static const axp_guest_v1 GOOD = {g_major, g_minor, g_init, g_update, g_count, g
 
 static axp_app *make(rec *r, const axp_guest_v1 *g) {
   memset(r, 0, sizeof *r);
+  atomic_init(&r->drains, 0);
   r->on_ui = 1;
   axp_adapter_v1 ad = adapter_for(r);
   axp_app *a = NULL;
@@ -310,6 +336,97 @@ static void test_close_revokes(void) {
   axp_app_destroy(a);
 }
 
+/* A worker has already entered post_drain but the owner closes the app.
+ * Destruction must wait for the admitted callback, without asking it to
+ * synchronously execute an event drain on the UI thread. */
+typedef struct press_worker {
+  axp_app *app;
+  axp_ui_handle_v1 token;
+  axp_ui_result result;
+} press_worker;
+static void *press_while_closing(void *ctx) {
+  press_worker *w = ctx;
+  w->result = axp_app_press(w->app, w->token);
+  return NULL;
+}
+typedef struct destroy_worker {
+  axp_app *app;
+  post_gate *gate;
+  axp_ui_result close_result;
+} destroy_worker;
+static void *close_and_destroy_on_owner(void *ctx) {
+  destroy_worker *owner = ctx;
+  post_gate *g = owner->gate;
+  owner->close_result = axp_app_close(owner->app);
+  pthread_mutex_lock(&g->mu);
+  g->owner_at_destroy = 1;
+  pthread_cond_broadcast(&g->cv);
+  pthread_mutex_unlock(&g->mu);
+  axp_app_destroy(owner->app);
+  pthread_mutex_lock(&g->mu);
+  g->destroy_returned = 1;
+  pthread_cond_broadcast(&g->cv);
+  pthread_mutex_unlock(&g->mu);
+  return NULL;
+}
+static void test_destroy_waits_for_admitted_post(void) {
+  rec r; axp_app *a = make(&r, &GOOD);
+  assert(axp_app_start(a) == AXP_UI_OK);
+  post_gate g = {0};
+  assert(!pthread_mutex_init(&g.mu, NULL));
+  assert(!pthread_cond_init(&g.cv, NULL));
+  r.block_post = &g;
+  enum { POST_WORKERS = 4 };
+  press_worker workers[POST_WORKERS];
+  pthread_t pressers[POST_WORKERS];
+  for (int i = 0; i < POST_WORKERS; ++i) {
+    workers[i] = (press_worker){a, r.nodes[3].token, AXP_UI_BAD_ARGUMENT};
+    assert(!pthread_create(&pressers[i], NULL, press_while_closing, &workers[i]));
+  }
+  destroy_worker owner = {a, &g, AXP_UI_BAD_ARGUMENT};
+  pthread_t destroyer;
+
+  /* Barrier 1: worker admitted the callback and is blocked inside it. */
+  pthread_mutex_lock(&g.mu);
+  while (g.entered != POST_WORKERS) pthread_cond_wait(&g.cv, &g.mu);
+  pthread_mutex_unlock(&g.mu);
+  assert(!pthread_create(&destroyer, NULL, close_and_destroy_on_owner, &owner));
+
+  /* Barrier 2: owner has completed close and is about to call destroy.
+   * The timed wait checks for premature return (not sleep-based polling).
+   * Its timeout is a watchdog, not a statement of real-time performance. */
+  pthread_mutex_lock(&g.mu);
+  while (!g.owner_at_destroy) pthread_cond_wait(&g.cv, &g.mu);
+  struct timespec until;
+  assert(timespec_get(&until, TIME_UTC) == TIME_UTC);
+  until.tv_nsec += 500000000L;
+  if (until.tv_nsec >= 1000000000L) {
+    until.tv_sec++; until.tv_nsec -= 1000000000L;
+  }
+  int wait_result = 0;
+  while (!g.destroy_returned && wait_result != ETIMEDOUT)
+    wait_result = pthread_cond_timedwait(&g.cv, &g.mu, &until);
+  assert(wait_result == 0 || wait_result == ETIMEDOUT);
+  /* A source mutant that omits the in-flight wait can finish here while
+   * the callback is still held. The negative control must detect this. */
+  if (g.destroy_returned) fputs("ATTOXP_POST_QUIESCENCE_VIOLATION\n", stderr);
+  assert(!g.destroy_returned);
+  g.release = 1;
+  pthread_cond_broadcast(&g.cv);
+  pthread_mutex_unlock(&g.mu);
+
+  for (int i = 0; i < POST_WORKERS; ++i) {
+    assert(!pthread_join(pressers[i], NULL));
+    assert(workers[i].result == AXP_UI_QUEUED);
+  }
+  assert(!pthread_join(destroyer, NULL));
+  assert(owner.close_result == AXP_UI_OK);
+  assert(g.entered == POST_WORKERS && g.callback_done == POST_WORKERS);
+  assert(g.destroy_returned && r.drains == POST_WORKERS);
+  assert(!pthread_cond_destroy(&g.cv));
+  assert(!pthread_mutex_destroy(&g.mu));
+}
+
 /* The batch entry, exercised the way an external caller would use it. */
 /* Moves between two trees the way screens do: state 0 is a button at id 3, state 1
  * is a row at id 3 holding a button at id 4, so every press rebuilds the buttons.
@@ -469,6 +586,7 @@ int main(void) {
   test_reentry_from_inside_a_commit_denied();
   test_queue_quota();
   test_close_revokes();
+  test_destroy_waits_for_admitted_post();
   test_long_running_scene_rebuilds_buttons();
   test_submit_abi();
   test_concurrent_press();

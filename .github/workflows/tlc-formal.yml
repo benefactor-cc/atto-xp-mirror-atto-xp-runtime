@@ -39,3 +39,23 @@ jobs:
             exit 1
           fi
           grep -F 'Invariant TypeOK is violated' /tmp/tlc-mutant.log
+
+      - name: Compile Rust TLC mutant generator and execute unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          mkdir -p .build
+          rustc --edition=2021 -D warnings --test tests/tlc_mutation.rs -o .build/tlc_mutation_unit
+          .build/tlc_mutation_unit
+          rustc --edition=2021 -D warnings tests/tlc_mutation.rs -o .build/tlc_mutation
+      - name: Negative control - Rust model mutation must produce a TLC counterexample
+        shell: bash
+        run: |
+          set -euo pipefail
+          .build/tlc_mutation
+          if java -Xmx1g -jar /tmp/tla2tools.jar -workers 1 -config formal/HandleLifecycle.cfg formal/HandleLifecycleMutant.tla > /tmp/tlc-mutant.log 2>&1; then
+            echo 'ERROR: broken model passed TLC' >&2
+            exit 1
+          fi
+          grep -F 'Invariant TypeOK is violated' /tmp/tlc-mutant.log

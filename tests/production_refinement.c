@@ -62,6 +62,12 @@ static void trace(unsigned code) {
       case REVOKE_A:
         assert(axp_table_revoke(&table,a,1,ha)==(alive_a?AXP_H_OK:AXP_H_STALE));
         alive_a=0;
+        /* Negative-control witness: revocation must immediately deny
+         * its original token, before scene close can mask the defect. */
+        if (axp_table_check(&table,a,1,ha) != AXP_H_STALE) {
+          fputs("ATTOXP_REVOKE_FENCE_VIOLATION\n", stderr);
+          assert(axp_table_check(&table,a,1,ha) == AXP_H_STALE);
+        }
         break;
       case CLOSE_A:
         assert(axp_table_close_scene(&table,a.app,a.scene)==

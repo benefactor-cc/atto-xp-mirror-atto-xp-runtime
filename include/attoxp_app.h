@@ -55,7 +55,12 @@ axp_ui_result axp_app_drain(axp_app *app);
 axp_ui_result axp_app_submit(axp_app *app, const axp_ui_batch_v1 *batch);
 /* Invalidates every token before the adapter tears down native views. */
 axp_ui_result axp_app_close(axp_app *app);
-/* Only after close, and only once no native callback can still fire. */
+/* Owner-thread destruction, only after close and after the adapter has
+ * detached external callback sources (so no *new* caller can enter an app
+ * pointer). Blocks until all previously admitted post_drain callbacks return;
+ * such callbacks MUST be bounded/nonblocking and MUST NOT synchronously wait
+ * for this same owner thread. This protects already-admitted callbacks, not
+ * callers that access a pointer after its ownership has been retired. */
 void axp_app_destroy(axp_app *app);
 
 /* Read-only accessors, UI thread. */
