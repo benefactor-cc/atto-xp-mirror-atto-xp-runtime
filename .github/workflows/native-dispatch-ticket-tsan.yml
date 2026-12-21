@@ -1,0 +1,57 @@
+name: AttoXP native v2 dispatch tickets - ThreadSanitizer
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  native-v2-tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # pinned v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record immutable sources, runner attempt and compiler identity
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          printf 'SOURCE_HEAD=%s\nSOURCE_TREE=%s\nRUN=%s\nATTEMPT=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          clang --version
+          (cd vendor/attoxp && sha256sum -c SHA256SUMS)
+      - name: Execute production native C race suite using ThreadSanitizer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=thread -fno-omit-frame-pointer -pthread \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_ticket_lifetime_test.c -o .build/native_dispatch_tsan
+          TSAN_OPTIONS='halt_on_error=1:exitcode=88' \
+            .build/native_dispatch_tsan | tee .build/tsan-receipt.log
+          grep -Fx 'ATTOXP_V2_CANCEL_SETTLE_INTERLEAVINGS=32_PASS' .build/tsan-receipt.log
+          grep -Fx 'ATTOXP_V2_PRODUCER_VS_CLOSE_RACES=20_PASS' .build/tsan-receipt.log
+          grep -Fx 'ATTOXP_V2_DISTINCT_TICKET_CANCEL_SETTLE_RACES=20_PASS' .build/tsan-receipt.log
+          grep -Fx 'ATTOXP_COMPILER_PRODUCED_GUEST=NOT_EXECUTED' .build/tsan-receipt.log
+          echo 'ATTOXP_TSAN_NATIVE_PRODUCTION_C=PASS'
+      - name: Verify clean exact source identity after race test
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          echo 'EVIDENCE_CLASS=HOST_C_NATIVE_TSAN_ONLY'

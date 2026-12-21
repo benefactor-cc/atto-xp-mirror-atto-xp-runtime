@@ -1,0 +1,52 @@
+name: AttoXP native v3 duplicate/replay ThreadSanitizer
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  value-ticket-tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Source identity, vendor, toolchain
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          printf 'HEAD=%s\nTREE=%s\nRUN=%s\nATTEMPT=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          (cd vendor/attoxp && sha256sum -c SHA256SUMS)
+          clang --version
+      - name: Execute native v3 registry races under ThreadSanitizer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -UNDEBUG \
+            -fsanitize=thread -fno-omit-frame-pointer -pthread \
+            -Iinclude -Ivendor/attoxp/atto-xp-abi/include \
+            native/attoxp_handle_table.c native/attoxp_app.c \
+            vendor/attoxp/atto-xp-abi/native/attoxp_wire.c \
+            tests/dispatch_value_v3_test.c -o .build/value_v3_tsan
+          TSAN_OPTIONS='halt_on_error=1:exitcode=88' \
+            .build/value_v3_tsan | tee .build/value-v3-tsan.log
+          grep -Fx 'ATTOXP_V3_SAME_VALUE_COMPETING_TERMINAL_OPERATIONS=80_PASS' .build/value-v3-tsan.log
+          grep -Fx 'ATTOXP_V3_GLOBAL_QUOTA_AND_NO_ABA=PASS' .build/value-v3-tsan.log
+          echo 'ATTOXP_V3_NATIVE_THREAD_SANITIZER=PASS'
+      - name: Recheck exact HEAD after execution
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          echo 'EVIDENCE_CLASS=NATIVE_HOST_C_TSAN_ONLY'
