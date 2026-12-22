@@ -50,7 +50,8 @@ test ! -s "$work/guest.compiler.stderr"
 # Check all ten actual LLVM function definitions, i64 parameter arity and
 # default C calling convention *before* linking a C function pointer table.
 # nm alone validates symbol names, not call signatures.
-python3 tools/verify_guest_llvm_abi.py "$work/guest.ll"
+rustc --edition=2021 -D warnings tools/verify_guest_llvm_abi.rs -o "$work/verify_guest_llvm_abi"
+"$work/verify_guest_llvm_abi" "$work/guest.ll"
 # Only compiler-produced IR is used for the native object.
 printf '%s  %s\n' "$ATTOXP_CLANG_SHA256" "$ATTOXP_CLANG" | sha256sum -c - >&2
 "$ATTOXP_CLANG" -Werror -Wno-override-module -x ir -c "$work/guest.ll" \
