@@ -1,0 +1,34 @@
+name: AttoXP runtime .atto module shape guard
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  module-shape:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # pinned v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checked-out Git SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # pinned
+        with:
+          toolchain: stable
+      - name: Module shape guard unit tests (textual shape only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 -D warnings --test tools/atto_module_shape_guard.rs -o "$RUNNER_TEMP/atto_module_shape_tests"
+          "$RUNNER_TEMP/atto_module_shape_tests"
+      - name: Sweep every tracked src/*.atto module
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 -D warnings tools/atto_module_shape_guard.rs -o "$RUNNER_TEMP/atto_module_shape_guard"
+          "$RUNNER_TEMP/atto_module_shape_guard" --all

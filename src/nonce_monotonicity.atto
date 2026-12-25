@@ -1,0 +1,34 @@
+// Source-only nonce ordering oracle. The host issues nonces under
+// synchronization and must refuse when the counter is exhausted; the wrap
+// path advances the generation instead of reusing a nonce. Never treat a
+// caller-provided nonce or these booleans as an authority token.
+define module nonce_monotonicity as
+  // A nonce may be issued when the slot is free and either the candidate
+  // nonce strictly advances within the current generation, or the
+  // generation itself advanced (the exhaustion/wrap path).
+  pub fnc nonce_issueable(bool slot_free, bool generation_advanced,
+                          int previous_nonce, int candidate_nonce): bool {
+    return slot_free && previous_nonce >= 0 && candidate_nonce >= 0 &&
+      (candidate_nonce > previous_nonce || generation_advanced);
+  }
+
+  // After a generation advanced, a claim pinned to the previous
+  // generation is stale and must not settle against a fresh slot.
+  pub fnc stale_after_wrap(bool generation_advanced,
+                           int claim_generation, int live_generation): bool {
+    return generation_advanced && claim_generation > 0 &&
+      live_generation > 0 && claim_generation != live_generation;
+  }
+
+  pub fnc self_check(): bool {
+    return nonce_issueable(true, false, 4, 5) &&
+      !nonce_issueable(true, false, 5, 5) &&
+      nonce_issueable(true, true, 5, 0) &&
+      !nonce_issueable(false, false, 4, 5) &&
+      !nonce_issueable(true, false, 5, 4) &&
+      !nonce_issueable(true, false, -1, 5) &&
+      stale_after_wrap(true, 6, 7) &&
+      !stale_after_wrap(false, 6, 7) &&
+      !stale_after_wrap(true, 7, 7);
+  }
+end
