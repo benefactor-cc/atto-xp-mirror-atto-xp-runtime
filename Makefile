@@ -16,6 +16,8 @@ test:
 	.build/nonce_retirement_test
 	$(CC) $(CFLAGS) -UNDEBUG $(INC) -pthread $(APP_SRC) tests/app_test.c -o .build/app_test
 	.build/app_test
+	$(CC) $(CFLAGS) -UNDEBUG $(INC) -pthread $(APP_SRC) tests/app_cross_scene_wave55_20261105.c -o .build/app_cross_scene_wave55
+	.build/app_cross_scene_wave55
 asan:
 	$(MAKE) test CFLAGS="$(CFLAGS) -fsanitize=address,undefined -fno-omit-frame-pointer"
 tsan:
